@@ -1,0 +1,19 @@
+{
+  "name": "jaspFrequenciesNg",
+  "version": "0.1.0",
+  "runtime": "r-ng",
+  "minJaspVersion": "0.96.0",
+  "analyses": [
+    "BinomialTest",
+    "MultinomialTest",
+    "ContingencyTables",
+    "RegressionLogLinear",
+    "BinomialTestBayesian",
+    "ABTestBayesian",
+    "MultinomialTestBayesian",
+    "InformedMultinomialTestBayesian",
+    "InformedBinomialTestBayesian",
+    "ContingencyTablesBayesian",
+    "RegressionLogLinearBayesian"
+  ]
+}
