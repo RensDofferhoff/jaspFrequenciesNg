@@ -300,10 +300,18 @@ ABTestBayesian <- jaspNg::jasp_analysis(
     } else {
       fit <- fitdist_fn(post_samples = ab_obj$post$H1, what = what)
       pr_rng <- qprior_fn(p = c(0.05, 0.95), prior_par = ab_obj$input$prior_par, what = what, hypothesis = "H1")
-      po_rng <- qposterior_fn(p = c(0.001, 0.999), what = what, hypothesis = "H1", fit = fit)
-      xlim <- range(pretty(c(pr_rng, po_rng)))
-      xx <- seq(xlim[1L], xlim[2L], length.out = 300L)
-      if (what %in% c("or", "rrisk")) xx <- xx[xx > 0]
+      if (what %in% c("or", "rrisk")) {
+        po_rng <- qposterior_fn(p = c(0.002, 0.998), what = what, hypothesis = "H1", fit = fit)
+        pr_lo <- pr_rng[1L]
+        if (!is.finite(pr_lo) || pr_lo <= 1e-4) pr_lo <- po_rng[1L]
+        x_lo <- max(1e-3, min(c(pr_lo, po_rng[1L])))
+        x_hi <- max(c(pr_rng[2L], po_rng[2L]))
+        xx <- seq(x_lo, x_hi, length.out = 260L)
+      } else {
+        po_rng <- qposterior_fn(p = c(0.001, 0.999), what = what, hypothesis = "H1", fit = fit)
+        xlim <- range(pretty(c(pr_rng, po_rng)))
+        xx <- seq(xlim[1L], xlim[2L], length.out = 260L)
+      }
       pr_y <- dprior_fn(x1 = xx, x2 = NULL, prior_par = ab_obj$input$prior_par, what = what, hypothesis = "H1")
       po_y <- dposterior_fn(x = xx, what = what, hypothesis = "H1", fit = fit)
       ci_lo <- qposterior_fn(p = 0.025, what = what, hypothesis = "H1", fit = fit)
@@ -369,11 +377,25 @@ ABTestBayesian <- jaspNg::jasp_analysis(
         x_title = "p1 & p2", width = opts$plot_width, height = opts$plot_height
       )
     } else {
-      pr_rng <- qprior_fn(p = c(0.01, 0.99), prior_par = prior_par, what = what, hypothesis = "H1")
-      xlim <- range(pretty(pr_rng))
-      xx <- seq(xlim[1L], xlim[2L], length.out = 250L)
-      if (what %in% c("or", "rrisk")) xx <- xx[xx > 0]
-      if (what %in% c("p1", "p2")) xx <- seq(0.002, 0.998, length.out = 250L)
+      if (identical(what, "logor")) {
+        xx <- seq(prior_par$mu_psi - 3.5 * prior_par$sigma_psi,
+                  prior_par$mu_psi + 3.5 * prior_par$sigma_psi,
+                  length.out = 250L)
+      } else if (identical(what, "or")) {
+        lo <- max(1e-4, exp(prior_par$mu_psi - 2.5 * prior_par$sigma_psi))
+        hi <- min(100.0, exp(prior_par$mu_psi + 2.5 * prior_par$sigma_psi))
+        xx <- seq(lo, hi, length.out = 250L)
+      } else if (what %in% c("p1", "p2")) {
+        xx <- seq(0.002, 0.998, length.out = 250L)
+      } else if (identical(what, "rrisk")) {
+        pr_rng <- qprior_fn(p = c(0.02, 0.98), prior_par = prior_par, what = what, hypothesis = "H1")
+        x_lo <- max(1e-3, if (is.finite(pr_rng[1L]) && pr_rng[1L] > 1e-4) pr_rng[1L] else 1e-3)
+        x_hi <- max(pr_rng[2L], x_lo + 0.1)
+        xx <- seq(x_lo, x_hi, length.out = 250L)
+      } else {
+        pr_rng <- qprior_fn(p = c(0.01, 0.99), prior_par = prior_par, what = what, hypothesis = "H1")
+        xx <- seq(pr_rng[1L], pr_rng[2L], length.out = 250L)
+      }
       pr_y <- dprior_fn(x1 = xx, x2 = NULL, prior_par = prior_par, what = what, hypothesis = "H1")
       spec_pr <- .plot_single_density(
         x = xx, density = pr_y, x_label = .ab_what_label(what), curve_label = "Prior",

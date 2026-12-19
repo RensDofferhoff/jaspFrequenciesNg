@@ -385,25 +385,48 @@
 #' 2D Heatmap for A/B Test Bayes Factor Robustness Check (`mu_psi` x `sigma_psi`).
 .plot_ab_robustness_heatmap <- function(mu_vals, sigma_vals, bf_vals, bf_label = "BF10",
                                         width = 480L, height = 320L) {
-  df <- data.frame(
-    mu    = as.numeric(mu_vals),
-    sigma = as.numeric(sigma_vals),
-    bf    = as.numeric(bf_vals),
-    stringsAsFactors = FALSE
+  mu_r <- round(as.numeric(mu_vals), 6L)
+  sg_r <- round(as.numeric(sigma_vals), 6L)
+  bf_n <- as.numeric(bf_vals)
+  mu_u <- sort(unique(mu_r))
+  sg_u <- sort(unique(sg_r), decreasing = TRUE)
+  if (length(mu_u) == 0L || length(sg_u) == 0L) {
+    stop("Robustness heatmap requires non-empty mu and sigma grids.", call. = FALSE)
+  }
+
+  fmt_ticks <- function(vals) {
+    cand <- sprintf("%.2f", vals)
+    if (length(unique(cand)) == length(vals)) cand else sprintf("%.3g", vals)
+  }
+  mu_labels <- fmt_ticks(mu_u)
+  sg_labels <- fmt_ticks(sg_u)
+
+  mat <- matrix(NA_real_, nrow = length(sg_u), ncol = length(mu_u))
+  for (i in seq_along(bf_n)) {
+    mi <- match(mu_r[i], mu_u)
+    si <- match(sg_r[i], sg_u)
+    bv <- bf_n[i]
+    if (!is.na(mi) && !is.na(si) && is.finite(bv) && bv > 0) {
+      mat[si, mi] <- bv
+    }
+  }
+
+  jaspGraphsNg::jg_heatmap(
+    row_labels      = sg_labels,
+    col_labels      = mu_labels,
+    values          = mat,
+    value_label     = bf_label,
+    x_label         = "Prior mean \u03bc\u03c8",
+    y_label         = "Prior SD \u03c3\u03c8",
+    annotate        = (length(sg_u) <= 10L && length(mu_u) <= 10L),
+    value_format    = ".2f",
+    color_scheme    = "redblue",
+    domain_mid      = 1.0,
+    log_scale       = TRUE,
+    auto_text_color = TRUE,
+    width           = as.integer(width),
+    height          = as.integer(height)
   )
-  jaspGraphsNg::vl_chart(df) |>
-    jaspGraphsNg::vl_mark_rect() |>
-    jaspGraphsNg::vl_encode(
-      x     = jaspGraphsNg::vl_o("mu", title = "Prior mean \u03bc\u03c8"),
-      y     = jaspGraphsNg::vl_o("sigma", title = "Prior SD \u03c3\u03c8", sort = "descending"),
-      color = jaspGraphsNg::vl_q("bf", title = bf_label, scale = jaspGraphsNg::vl_scale(scheme = "plasma")),
-      tooltip = list(
-        jaspGraphsNg::vl_tooltip("mu:O", title = "\u03bc\u03c8"),
-        jaspGraphsNg::vl_tooltip("sigma:O", title = "\u03c3\u03c8"),
-        jaspGraphsNg::vl_tooltip("bf:Q", format = ".3f", title = bf_label)
-      )
-    ) |>
-    jaspGraphsNg::vl_properties(width = as.integer(width), height = as.integer(height))
 }
 
 #' Posterior density plot for a single bounded/unbounded quantity (e.g., Cramer's V or prior-only curve).
@@ -430,9 +453,12 @@
       y = jaspGraphsNg::vl_q("density", title = "Density", scale = y_scale),
       tooltip = list(
         jaspGraphsNg::vl_tooltip("x:Q", format = ".3f", title = x_label),
-        jaspGraphsNg::vl_tooltip("density:Q", format = ".4f", title = "Density")
+        jaspGraphsNg::vl_tooltip("density:Q", format = ".4f", title = sprintf("%s Density", as.character(curve_label)[1L]))
       )
     )
+  if (!has_cri) {
+    return(line |> jaspGraphsNg::vl_properties(width = as.integer(width), height = as.integer(height)))
+  }
   layers <- list(line)
 
   if (has_cri) {
