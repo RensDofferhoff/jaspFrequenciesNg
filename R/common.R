@@ -104,11 +104,10 @@
   jaspGraphsNg::jg_bf_symbol(bf_type = bf_type, hypothesis = hyp)
 }
 
-.set_seed_opt <- function(set_seed, seed) {
-  if (isTRUE(set_seed)) {
-    s <- suppressWarnings(as.integer(seed)[1L])
-    if (is.finite(s)) set.seed(s)
-  }
+.norm_seed <- function(set_seed, seed) {
+  if (!isTRUE(set_seed)) return(NULL)
+  s <- suppressWarnings(as.integer(seed)[1L])
+  if (is.finite(s)) s else NULL
 }
 
 .parse_model_terms <- function(raw, default_factors = character(0), include_interactions = TRUE) {

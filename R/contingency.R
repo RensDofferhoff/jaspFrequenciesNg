@@ -323,36 +323,102 @@ ContingencyTablesBayesianOptions <- jaspNg::jasp_options(
     list(chi = chi, chi_cc = chi_cc, mcnemar = mcnemar, mcnemar_cc = mcnemar_cc, assoc = assoc, n = sum(mat))
   }
 
-.ct_bayes_fit_step <- jaspNg::jasp_step(cache = "auto") %jasp%
-  function(mat, sampling_model, prior_concentration, set_seed, seed) {
-    sample_type <- switch(sampling_model,
-      poisson = "poisson",
-      jointMultinomial = "jointMulti",
-      independentMultinomialRowsFixed = "indepMulti",
-      independentMultinomialColumnsFixed = "indepMulti",
-      hypergeometric = "hypergeom"
-    )
-    fixed_margin <- switch(sampling_model,
-      independentMultinomialRowsFixed = "rows",
-      independentMultinomialColumnsFixed = "cols",
-      NULL
-    )
-    mat_clean <- unname(matrix(as.integer(round(mat)), nrow = nrow(mat), ncol = ncol(mat)))
-    bf_obj <- BayesFactor::contingencyTableBF(
-      mat_clean,
-      sampleType         = sample_type,
-      priorConcentration = prior_concentration,
-      fixedMargin        = fixed_margin
-    )
-    lbf10 <- as.numeric(bf_obj@bayesFactor$bf)
-    post_samples <- NULL
-    if (!identical(sampling_model, "hypergeometric")) {
-      .set_seed_opt(set_seed, seed)
-      post_samples <- BayesFactor::posterior(bf_obj, iterations = 10000L)
-    }
-    list(lbf10 = lbf10, bf10 = exp(lbf10), post_samples = post_samples, dim = dim(mat_clean),
-         yr = rowSums(mat_clean), yc = colSums(mat_clean), n = sum(mat_clean))
+.ct_or_vcd_step <- jaspNg::jasp_step(cache = "auto") %jasp%
+  function(mat, or_ci_lvl) {
+    tryCatch({
+      o <- vcd::oddsratio(mat)
+      ci <- stats::confint(o, level = or_ci_lvl)
+      c(unname(as.numeric(o$coefficients)), ci[1L], ci[2L])
+    }, error = function(e) c(NaN, NA_real_, NA_real_))
   }
+
+.ct_fisher_step <- jaspNg::jasp_step(cache = "auto") %jasp%
+  function(mat, or_ci_lvl, alt_r) {
+    tryCatch({
+      ft <- stats::fisher.test(mat, conf.level = or_ci_lvl, alternative = alt_r)
+      c(unname(as.numeric(ft$estimate)), as.numeric(ft$conf.int[1L]), as.numeric(ft$conf.int[2L]), as.numeric(ft$p.value))
+    }, error = function(e) c(NaN, NA_real_, NA_real_, NA_real_))
+  }
+
+.ct_gamma_step <- jaspNg::jasp_step(cache = "auto") %jasp%
+  function(mat) {
+    tryCatch(.gk_gamma(mat), error = function(e) list(gamma = NaN, sigma = NaN, ci = c(NaN, NaN), C = NA_real_, D = NA_real_))
+  }
+
+.ct_kendall_b_step <- jaspNg::jasp_step(cache = "auto") %jasp%
+  function(mat) {
+    kt <- tryCatch({
+      cd <- as.data.frame(stats::ftable(mat))
+      v1 <- rep(as.numeric(cd[, 1L]), times = cd$Freq)
+      v2 <- rep(as.numeric(cd[, 2L]), times = cd$Freq)
+      stats::cor.test(v1, v2, method = "kendall")
+    }, error = function(e) NULL)
+    if (is.null(kt)) return(NULL)
+    list(
+      estimate  = unname(as.numeric(kt$estimate)),
+      statistic = unname(as.numeric(kt$statistic)),
+      p.value   = as.numeric(kt$p.value)
+    )
+  }
+
+.ct_mantelhaen_step <- jaspNg::jasp_step(cache = "auto") %jasp%
+  function(arr) {
+    mh <- tryCatch(stats::mantelhaen.test(arr), error = function(e) NULL)
+    if (is.null(mh)) return(NULL)
+    list(
+      statistic = unname(as.numeric(mh$statistic)),
+      parameter = unname(as.integer(mh$parameter)),
+      p.value   = as.numeric(mh$p.value)
+    )
+  }
+
+.ct_bayes_fit_impl <- function(mat, sampling_model, prior_concentration, seed_val) {
+  sample_type <- switch(sampling_model,
+    poisson = "poisson",
+    jointMultinomial = "jointMulti",
+    independentMultinomialRowsFixed = "indepMulti",
+    independentMultinomialColumnsFixed = "indepMulti",
+    hypergeometric = "hypergeom"
+  )
+  fixed_margin <- switch(sampling_model,
+    independentMultinomialRowsFixed = "rows",
+    independentMultinomialColumnsFixed = "cols",
+    NULL
+  )
+  mat_clean <- unname(matrix(as.integer(round(mat)), nrow = nrow(mat), ncol = ncol(mat)))
+  bf_obj <- BayesFactor::contingencyTableBF(
+    mat_clean,
+    sampleType         = sample_type,
+    priorConcentration = prior_concentration,
+    fixedMargin        = fixed_margin
+  )
+  lbf10 <- as.numeric(bf_obj@bayesFactor$bf)
+  post_samples <- NULL
+  if (!identical(sampling_model, "hypergeometric")) {
+    post_samples <- if (!is.null(seed_val)) {
+      jaspNg::jasp_with_seed(seed_val, BayesFactor::posterior(bf_obj, iterations = 10000L))
+    } else {
+      BayesFactor::posterior(bf_obj, iterations = 10000L)
+    }
+  }
+  list(lbf10 = lbf10, bf10 = exp(lbf10), post_samples = post_samples, dim = dim(mat_clean),
+       yr = rowSums(mat_clean), yc = colSums(mat_clean), n = sum(mat_clean))
+}
+
+.ct_bayes_fit_step <- jaspNg::jasp_step(cache = "always") %jasp%
+  function(mat, sampling_model, prior_concentration, seed_val) {
+    .ct_bayes_fit_impl(mat, sampling_model, prior_concentration, seed_val)
+  }
+
+.ct_bayes_fit <- function(mat, sampling_model, prior_concentration, seed_val) {
+  if (identical(sampling_model, "hypergeometric")) {
+    .ct_bayes_fit_step(mat, sampling_model, prior_concentration, NULL)
+  } else if (!is.null(seed_val)) {
+    .ct_bayes_fit_step(mat, sampling_model, prior_concentration, seed_val)
+  } else {
+    .ct_bayes_fit_impl(mat, sampling_model, prior_concentration, NULL)
+  }
+}
 
 .ct_bayes_cramers_v_step <- jaspNg::jasp_step(cache = "auto") %jasp%
   function(fit_res, sampling_model) {
@@ -489,6 +555,14 @@ ContingencyTables <- jaspNg::jasp_analysis(
       # 1. Main table
       .ct_emit_main_table(report, paste0("main_", tag), st_info, r_disp, c_disp, layer_disps, counts_fp, opts)
 
+      chi_cache <- vector("list", length(st_info$strata))
+      get_chi_res <- function(si, mat) {
+        if (is.null(chi_cache[[si]])) {
+          chi_cache[[si]] <<- .ct_chisq_step(mat)
+        }
+        chi_cache[[si]]
+      }
+
       # 2. Chi-Squared Tests
       if (isTRUE(opts$chi_squared) || isTRUE(opts$chi_squared_continuity_correction) ||
           isTRUE(opts$mc_nemar_chi_squared) || isTRUE(opts$mc_nemar_chi_squared_continuity_correction) ||
@@ -509,8 +583,9 @@ ContingencyTables <- jaspNg::jasp_analysis(
         }
         has_non2x2 <- FALSE
         has_mc_nan <- FALSE
-        for (st in st_info$strata) {
-          res <- .ct_chisq_step(st$mat)
+        for (si in seq_along(st_info$strata)) {
+          st <- st_info$strata[[si]]
+          res <- get_chi_res(si, st$mat)
           is_2x2 <- all(dim(st$mat) == 2L)
           if (!is_2x2) has_non2x2 <- TRUE
 
@@ -604,23 +679,18 @@ ContingencyTables <- jaspNg::jasp_analysis(
             non2x2 <- TRUE
             next
           }
-          or_res <- tryCatch({
-            o <- vcd::oddsratio(st$mat)
-            ci <- stats::confint(o, level = or_ci_lvl)
-            est <- unname(as.numeric(o$coefficients))
-            if (as_log) c(est, ci[1L], ci[2L]) else exp(c(est, ci[1L], ci[2L]))
-          }, error = function(e) c(NaN, NA_real_, NA_real_))
+          or_raw <- .ct_or_vcd_step(st$mat, or_ci_lvl)
+          or_res <- if (as_log) or_raw else exp(or_raw)
           or_rows[[length(or_rows) + 1L]] <- fill_layer_row(list(
             test = or_title, value = or_res[1L], low = or_res[2L], up = or_res[3L], p = NULL
           ), st)
 
-          f_res <- tryCatch({
-            ft <- stats::fisher.test(st$mat, conf.level = or_ci_lvl, alternative = alt_r)
-            est <- unname(as.numeric(ft$estimate))
-            ci <- as.numeric(ft$conf.int)
-            if (as_log) c(log(est), log(ci[1L]), log(ci[2L]), ft$p.value)
-            else c(est, ci[1L], ci[2L], ft$p.value)
-          }, error = function(e) c(NaN, NA_real_, NA_real_, NA_real_))
+          f_raw <- .ct_fisher_step(st$mat, or_ci_lvl, alt_r)
+          f_res <- if (as_log && !is.nan(f_raw[1L])) {
+            c(log(f_raw[1L]), log(f_raw[2L]), log(f_raw[3L]), f_raw[4L])
+          } else {
+            f_raw
+          }
           or_rows[[length(or_rows) + 1L]] <- fill_layer_row(list(
             test = "Fisher's exact test", value = f_res[1L], low = f_res[2L], up = f_res[3L], p = f_res[4L]
           ), st)
@@ -657,9 +727,14 @@ ContingencyTables <- jaspNg::jasp_analysis(
           jaspNg::jasp_col("value", "Value", "number")
         ))
         nom_rows <- list()
-        for (st in st_info$strata) {
+        for (si in seq_along(st_info$strata)) {
+          st <- st_info$strata[[si]]
           m <- st$mat
-          assoc <- tryCatch(vcd::assocstats(m), error = function(e) NULL)
+          assoc <- if (isTRUE(opts$contingency_coefficient) || isTRUE(opts$phi_and_cramers_v)) {
+            get_chi_res(si, m)$assoc
+          } else {
+            NULL
+          }
           if (isTRUE(opts$contingency_coefficient)) {
             nom_rows[[length(nom_rows) + 1L]] <- fill_layer_row(list(
               measure = "Contingency coefficient",
@@ -711,7 +786,7 @@ ContingencyTables <- jaspNg::jasp_analysis(
           jaspNg::jasp_col("up", "Upper", "number", overtitle = "95% Confidence Intervals")
         ))
         g_rows <- lapply(st_info$strata, function(st) {
-          gk <- tryCatch(.gk_gamma(st$mat), error = function(e) list(gamma = NaN, sigma = NaN, ci = c(NaN, NaN)))
+          gk <- .ct_gamma_step(st$mat)
           fill_layer_row(list(gamma = gk$gamma, se = gk$sigma, low = gk$ci[1L], up = gk$ci[2L]), st)
         })
         report$table(paste0("gamma_", tag), sprintf("Ordinal Gamma (%s \u00d7 %s)", r_disp, c_disp), g_cols, g_rows)
@@ -732,21 +807,16 @@ ContingencyTables <- jaspNg::jasp_analysis(
         for (st in st_info$strata) {
           m <- st$mat
           if (isTRUE(opts$kendalls_tau_b)) {
-            kt <- tryCatch({
-              cd <- as.data.frame(stats::ftable(m))
-              v1 <- rep(as.numeric(cd[, 1L]), times = cd$Freq)
-              v2 <- rep(as.numeric(cd[, 2L]), times = cd$Freq)
-              stats::cor.test(v1, v2, method = "kendall")
-            }, error = function(e) NULL)
-            val <- if (!is.null(kt)) unname(as.numeric(kt$estimate)) else NaN
-            zv  <- if (!is.null(kt)) unname(as.numeric(kt$statistic)) else NaN
-            pv  <- if (!is.null(kt)) as.numeric(kt$p.value) else NaN
+            kt <- .ct_kendall_b_step(m)
+            val <- if (!is.null(kt)) kt$estimate else NaN
+            zv  <- if (!is.null(kt)) kt$statistic else NaN
+            pv  <- if (!is.null(kt)) kt$p.value else NaN
             rr <- fill_layer_row(list(measure = "Kendall's Tau-b", value = val, z = zv, p = pv), st)
             if (isTRUE(opts$vovk_sellke)) rr$vovk_sellke <- .vovk_sellke_mpr(pv)
             kt_rows[[length(kt_rows) + 1L]] <- rr
           }
           if (isTRUE(opts$kendalls_tau_c)) {
-            gk <- .gk_gamma(m)
+            gk <- .ct_gamma_step(m)
             n <- sum(m); mk <- min(nrow(m), ncol(m))
             tc <- if (n > 0 && mk > 1) 2 * mk * (gk$C - gk$D) / (n^2 * (mk - 1)) else NaN
             rr <- fill_layer_row(list(measure = "Kendall's Tau-c", value = tc, z = NULL, p = NULL), st)
@@ -766,7 +836,7 @@ ContingencyTables <- jaspNg::jasp_analysis(
         sd_rows <- list()
         for (st in st_info$strata) {
           m <- st$mat
-          gk <- .gk_gamma(m)
+          gk <- .ct_gamma_step(m)
           n <- sum(m); rs <- rowSums(m); cs <- colSums(m)
           dr <- n^2 - sum(rs^2); dc <- n^2 - sum(cs^2)
           d_col_dep <- if (dr > 0) 2 * (gk$C - gk$D) / dr else NaN
@@ -810,7 +880,7 @@ ContingencyTables <- jaspNg::jasp_analysis(
         if (length(layer_only) >= 2L && all(dim(layer_only[[1L]]$mat) == 2L)) {
           arr <- array(0, dim = c(2L, 2L, length(layer_only)))
           for (k in seq_along(layer_only)) arr[, , k] <- layer_only[[k]]$mat
-          mh <- tryCatch(stats::mantelhaen.test(arr), error = function(e) NULL)
+          mh <- .ct_mantelhaen_step(arr)
           if (!is.null(mh)) {
             mh_cols <- list(
               jaspNg::jasp_col("test", "", "string"),
@@ -820,9 +890,9 @@ ContingencyTables <- jaspNg::jasp_analysis(
             )
             mh_rows <- list(list(
               test  = "Mantel-Haenszel",
-              value = unname(as.numeric(mh$statistic)),
-              df    = unname(as.integer(mh$parameter)),
-              p     = as.numeric(mh$p.value)
+              value = mh$statistic,
+              df    = mh$parameter,
+              p     = mh$p.value
             ))
             report$table(paste0("mantel_", tag), sprintf("Mantel-Haenszel (%s \u00d7 %s)", r_disp, c_disp), mh_cols, mh_rows)
           }
@@ -919,9 +989,10 @@ ContingencyTablesBayesian <- jaspNg::jasp_analysis(
       # 1. Main table
       .ct_emit_main_table(report, paste0("main_", tag), st_info, r_disp, c_disp, layer_disps, counts_fp, opts)
 
-      # Fit BayesFactor per stratum (cached via step)
+      # Fit BayesFactor per stratum (cached via step when seeded/deterministic)
+      seed_val <- .norm_seed(opts$set_seed, opts$seed)
       fits <- lapply(st_info$strata, function(st) {
-        fit <- .ct_bayes_fit_step(st$mat, opts$sampling_model, opts$prior_concentration, opts$set_seed, opts$seed)
+        fit <- .ct_bayes_fit(st$mat, opts$sampling_model, opts$prior_concentration, seed_val)
         lbf <- fit$lbf10
         bf10 <- fit$bf10
         if (!identical(opts$sampling_model, "hypergeometric") &&

@@ -159,27 +159,23 @@ MultinomialTestBayesianOptions <- jaspNg::jasp_options(
 }
 
 .multinom_chisq_step <- jaspNg::jasp_step(cache = "auto") %jasp%
-  function(counts_vec, hyps) {
-    out <- list()
-    for (nm in names(hyps)) {
-      h <- as.numeric(hyps[[nm]])
-      warn <- NULL
-      csr <- withCallingHandlers(
-        stats::chisq.test(x = as.integer(counts_vec), p = h, rescale.p = TRUE, simulate.p.value = FALSE),
-        warning = function(w) {
-          warn <<- w$message
-          invokeRestart("muffleWarning")
-        }
-      )
-      out[[nm]] <- list(
-        chisq    = unname(as.numeric(csr$statistic)),
-        df       = unname(as.integer(csr$parameter)),
-        p        = unname(as.numeric(csr$p.value)),
-        expected = as.numeric(csr$expected),
-        warn     = warn
-      )
-    }
-    out
+  function(counts_vec, h) {
+    h <- as.numeric(h)
+    warn <- NULL
+    csr <- withCallingHandlers(
+      stats::chisq.test(x = as.integer(counts_vec), p = h, rescale.p = TRUE, simulate.p.value = FALSE),
+      warning = function(w) {
+        warn <<- w$message
+        invokeRestart("muffleWarning")
+      }
+    )
+    list(
+      chisq    = unname(as.numeric(csr$statistic)),
+      df       = unname(as.integer(csr$parameter)),
+      p        = unname(as.numeric(csr$p.value)),
+      expected = as.numeric(csr$expected),
+      warn     = warn
+    )
   }
 
 .multinom_ci_step <- jaspNg::jasp_step(cache = "auto") %jasp%
@@ -200,28 +196,24 @@ MultinomialTestBayesianOptions <- jaspNg::jasp_options(
   }
 
 .multinom_bayes_step <- jaspNg::jasp_step(cache = "auto") %jasp%
-  function(counts_vec, hyps, alphas) {
+  function(counts_vec, h, alphas) {
     n_tot <- sum(counts_vec)
     lbeta_xa <- sum(lgamma(alphas + counts_vec)) - lgamma(sum(alphas + counts_vec))
     lbeta_a  <- sum(lgamma(alphas)) - lgamma(sum(alphas))
-    out <- list()
-    for (nm in names(hyps)) {
-      thetas <- as.numeric(hyps[[nm]])
-      thetas <- thetas / sum(thetas)
-      expected <- n_tot * thetas
-      if (any(thetas == 0 & counts_vec > 0)) {
-        log_bf10 <- Inf
-      } else {
-        terms <- ifelse(counts_vec == 0, 0.0, counts_vec * log(thetas))
-        log_bf10 <- (lbeta_xa - lbeta_a) - sum(terms)
-      }
-      out[[nm]] <- list(
-        bf10     = exp(log_bf10),
-        log_bf10 = log_bf10,
-        expected = as.numeric(expected)
-      )
+    thetas <- as.numeric(h)
+    thetas <- thetas / sum(thetas)
+    expected <- n_tot * thetas
+    if (any(thetas == 0 & counts_vec > 0)) {
+      log_bf10 <- Inf
+    } else {
+      terms <- ifelse(counts_vec == 0, 0.0, counts_vec * log(thetas))
+      log_bf10 <- (lbeta_xa - lbeta_a) - sum(terms)
     }
-    out
+    list(
+      bf10     = exp(log_bf10),
+      log_bf10 = log_bf10,
+      expected = as.numeric(expected)
+    )
   }
 
 .build_multinom_desc_table <- function(report, prep, exp_list, opts, is_bayes = FALSE) {
@@ -314,7 +306,10 @@ MultinomialTest <- jaspNg::jasp_analysis(
   }
 
   prep <- .multinom_prepare_counts(data, opts)
-  res <- .multinom_chisq_step(prep$counts, prep$hyps)
+  res <- stats::setNames(
+    lapply(prep$hyps, function(h) .multinom_chisq_step(prep$counts, h)),
+    names(prep$hyps)
+  )
 
   cols <- list(
     jaspNg::jasp_col("case", "", "string"),
@@ -383,7 +378,10 @@ MultinomialTestBayesian <- jaspNg::jasp_analysis(
     }
   }
 
-  res <- .multinom_bayes_step(prep$counts, prep$hyps, alphas)
+  res <- stats::setNames(
+    lapply(prep$hyps, function(h) .multinom_bayes_step(prep$counts, h, alphas)),
+    names(prep$hyps)
+  )
 
   bf_type <- opts$bayes_factor_type
   bf_lbl  <- .bf_col_label(bf_type, "twoSided")

@@ -130,11 +130,18 @@ RegressionLogLinearBayesianOptions <- jaspNg::jasp_options(
     list(anova = anv, coefs = sm)
   }
 
-.bloglin_bcct_step <- jaspNg::jasp_step(cache = "auto") %jasp%
-  function(df_safe, safe_terms, prior_shape, prior_scale, sampling_method, manual_samples, set_seed, seed) {
-    fml <- stats::as.formula(paste("y ~", paste(safe_terms, collapse = " + ")))
-    .set_seed_opt(set_seed, seed)
-    bcct_obj <- tryCatch(
+.strip_bcct_env <- function(obj) {
+  obj <- jaspNg::jasp_strip_model_env(obj)
+  if (is.list(obj) && !is.null(obj$maximal.mod)) {
+    obj$maximal.mod <- jaspNg::jasp_strip_model_env(obj$maximal.mod)
+  }
+  obj
+}
+
+.bloglin_bcct_impl <- function(df_safe, safe_terms, prior_shape, prior_scale, sampling_method, manual_samples, seed_val) {
+  fml <- stats::as.formula(paste("y ~", paste(safe_terms, collapse = " + ")))
+  run_bcct <- function() {
+    tryCatch(
       conting::bcct(
         formula  = fml,
         data     = df_safe,
@@ -151,17 +158,35 @@ RegressionLogLinearBayesianOptions <- jaspNg::jasp_options(
         jaspNg::jasp_validation_error(paste("R package 'conting' error:", msg))
       }
     )
-    n_burn <- 2000 * 0.2
-    if (identical(sampling_method, "manual")) {
-      .set_seed_opt(set_seed, seed)
-      bcct_obj <- tryCatch(
+  }
+  bcct_obj <- if (!is.null(seed_val)) jaspNg::jasp_with_seed(seed_val, run_bcct()) else run_bcct()
+  n_burn <- 2000 * 0.2
+  if (identical(sampling_method, "manual")) {
+    run_bcctu <- function() {
+      tryCatch(
         conting::bcctu(object = bcct_obj, n.sample = as.integer(manual_samples)),
         error = function(e) jaspNg::jasp_validation_error(paste("R package 'conting' error:", conditionMessage(e)))
       )
-      n_burn <- (2000 + as.numeric(manual_samples)) * 0.2
     }
-    list(bcct = bcct_obj, n_burnin = n_burn)
+    bcct_obj <- if (!is.null(seed_val)) jaspNg::jasp_with_seed(seed_val, run_bcctu()) else run_bcctu()
+    n_burn <- (2000 + as.numeric(manual_samples)) * 0.2
   }
+  bcct_obj <- .strip_bcct_env(bcct_obj)
+  list(bcct = bcct_obj, n_burnin = n_burn)
+}
+
+.bloglin_bcct_step <- jaspNg::jasp_step(cache = "always") %jasp%
+  function(df_safe, safe_terms, prior_shape, prior_scale, sampling_method, manual_samples, seed_val) {
+    .bloglin_bcct_impl(df_safe, safe_terms, prior_shape, prior_scale, sampling_method, manual_samples, seed_val)
+  }
+
+.bloglin_bcct <- function(df_safe, safe_terms, prior_shape, prior_scale, sampling_method, manual_samples, seed_val) {
+  if (!is.null(seed_val)) {
+    .bloglin_bcct_step(df_safe, safe_terms, prior_shape, prior_scale, sampling_method, manual_samples, seed_val)
+  } else {
+    .bloglin_bcct_impl(df_safe, safe_terms, prior_shape, prior_scale, sampling_method, manual_samples, NULL)
+  }
+}
 
 .bloglin_modprobs_step <- jaspNg::jasp_step(cache = "auto") %jasp%
   function(bcct_res, best_k) {
@@ -321,11 +346,17 @@ RegressionLogLinearBayesian <- jaspNg::jasp_analysis(
     jaspNg::jasp_validation_error("At least two factors or terms are required when Counts is not specified.")
   }
 
-  bcct_res <- .bloglin_bcct_step(
+  manual_samples <- if (identical(opts$sampling_method, "manual")) {
+    as.integer(opts$sampling_method_manual_samples)
+  } else {
+    NULL
+  }
+  seed_val <- .norm_seed(opts$set_seed, opts$seed)
+  bcct_res <- .bloglin_bcct(
     prep$df_safe, prep$safe_terms,
     opts$prior_shape, opts$prior_scale,
-    opts$sampling_method, opts$sampling_method_manual_samples,
-    opts$set_seed, opts$seed
+    opts$sampling_method, manual_samples,
+    seed_val
   )
   mp <- .bloglin_modprobs_step(bcct_res, opts$model_cut_off_best_displayed)
 

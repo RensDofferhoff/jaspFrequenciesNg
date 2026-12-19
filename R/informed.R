@@ -104,18 +104,25 @@ InformedBinomialTestBayesianOptions <- jaspNg::jasp_options(
     maxiter       = as.integer(maxiter)
   )
   if (!is.null(seed_val)) args$seed <- as.integer(seed_val)
-  tryCatch(
-    do.call(multibridge::mult_bf_informed, args),
-    error = function(e) {
-      msg <- conditionMessage(e)
-      if (grepl("checkFactorLevelsInOR", msg, fixed = TRUE)) {
-        jaspNg::jasp_validation_error(
-          "Factor level names in 'Order Restricted Hypotheses' do not match the factor levels in the data."
-        )
+  run_call <- function() {
+    tryCatch(
+      do.call(multibridge::mult_bf_informed, args),
+      error = function(e) {
+        msg <- conditionMessage(e)
+        if (grepl("checkFactorLevelsInOR", msg, fixed = TRUE)) {
+          jaspNg::jasp_validation_error(
+            "Factor level names in 'Order Restricted Hypotheses' do not match the factor levels in the data."
+          )
+        }
+        jaspNg::jasp_validation_error(msg)
       }
-      jaspNg::jasp_validation_error(msg)
-    }
-  )
+    )
+  }
+  if (!is.null(seed_val)) {
+    jaspNg::jasp_with_seed(seed_val, run_call())
+  } else {
+    run_call()
+  }
 }
 
 .inf_run_binom_fit <- function(succ, size, hr_str, a_vec, b_vec, lvls, nburnin, niter, maxiter, seed_val) {
@@ -132,120 +139,153 @@ InformedBinomialTestBayesianOptions <- jaspNg::jasp_options(
     maxiter       = as.integer(maxiter)
   )
   if (!is.null(seed_val)) args$seed <- as.integer(seed_val)
-  tryCatch(
-    do.call(multibridge::binom_bf_informed, args),
-    error = function(e) {
-      msg <- conditionMessage(e)
-      if (grepl("checkFactorLevelsInOR", msg, fixed = TRUE)) {
-        jaspNg::jasp_validation_error(
-          "Factor level names in 'Order Restricted Hypotheses' do not match the factor levels in the data."
-        )
+  run_call <- function() {
+    tryCatch(
+      do.call(multibridge::binom_bf_informed, args),
+      error = function(e) {
+        msg <- conditionMessage(e)
+        if (grepl("checkFactorLevelsInOR", msg, fixed = TRUE)) {
+          jaspNg::jasp_validation_error(
+            "Factor level names in 'Order Restricted Hypotheses' do not match the factor levels in the data."
+          )
+        }
+        jaspNg::jasp_validation_error(msg)
       }
-      jaspNg::jasp_validation_error(msg)
-    }
-  )
+    )
+  }
+  if (!is.null(seed_val)) {
+    jaspNg::jasp_with_seed(seed_val, run_call())
+  } else {
+    run_call()
+  }
 }
 
-.inf_mult_fit_step <- jaspNg::jasp_step(cache = "auto") %jasp%
+.inf_mult_fit_impl <- function(counts, hr_str, alphas, lvls, nburnin, niter, maxiter, seed_val) {
+  .inf_run_mult_fit(counts, hr_str, alphas, lvls, nburnin, niter, maxiter, seed_val)
+}
+
+.inf_mult_fit_step <- jaspNg::jasp_step(cache = "always") %jasp%
   function(counts, hr_str, alphas, lvls, nburnin, niter, maxiter, seed_val) {
-    .inf_run_mult_fit(counts, hr_str, alphas, lvls, nburnin, niter, maxiter, seed_val)
+    .inf_mult_fit_impl(counts, hr_str, alphas, lvls, nburnin, niter, maxiter, seed_val)
   }
 
-.inf_binom_fit_step <- jaspNg::jasp_step(cache = "auto") %jasp%
+.inf_mult_fit <- function(counts, hr_str, alphas, lvls, nburnin, niter, maxiter, seed_val) {
+  if (!is.null(seed_val)) {
+    .inf_mult_fit_step(counts, hr_str, alphas, lvls, nburnin, niter, maxiter, seed_val)
+  } else {
+    .inf_mult_fit_impl(counts, hr_str, alphas, lvls, nburnin, niter, maxiter, NULL)
+  }
+}
+
+.inf_binom_fit_impl <- function(succ, size, hr_str, a_vec, b_vec, lvls, nburnin, niter, maxiter, seed_val) {
+  .inf_run_binom_fit(succ, size, hr_str, a_vec, b_vec, lvls, nburnin, niter, maxiter, seed_val)
+}
+
+.inf_binom_fit_step <- jaspNg::jasp_step(cache = "always") %jasp%
   function(succ, size, hr_str, a_vec, b_vec, lvls, nburnin, niter, maxiter, seed_val) {
-    .inf_run_binom_fit(succ, size, hr_str, a_vec, b_vec, lvls, nburnin, niter, maxiter, seed_val)
+    .inf_binom_fit_impl(succ, size, hr_str, a_vec, b_vec, lvls, nburnin, niter, maxiter, seed_val)
   }
 
-.inf_mult_seq_step <- jaspNg::jasp_step(cache = "auto") %jasp%
-  function(indiv_chr, lvls, models_parsed, alphas, n_steps, nburnin, niter, maxiter, seed_val) {
-    n_tot <- length(indiv_chr)
-    steps <- if (n_steps == 0L) seq_len(n_tot)
-             else unique(round(c(seq.int(0L, n_tot, length.out = as.integer(n_steps)), n_tot)))[-1L]
-    steps <- steps[steps >= 1L]
-    out_rows <- list()
-    for (st in steps) {
+.inf_binom_fit <- function(succ, size, hr_str, a_vec, b_vec, lvls, nburnin, niter, maxiter, seed_val) {
+  if (!is.null(seed_val)) {
+    .inf_binom_fit_step(succ, size, hr_str, a_vec, b_vec, lvls, nburnin, niter, maxiter, seed_val)
+  } else {
+    .inf_binom_fit_impl(succ, size, hr_str, a_vec, b_vec, lvls, nburnin, niter, maxiter, NULL)
+  }
+}
+
+.inf_seq_steps <- function(n_tot, n_steps) {
+  steps <- if (n_steps == 0L) seq_len(n_tot)
+           else unique(round(c(seq.int(0L, n_tot, length.out = as.integer(n_steps)), n_tot)))[-1L]
+  steps[steps >= 1L]
+}
+
+.inf_compute_mult_seq <- function(indiv_chr, lvls, models_parsed, alphas, n_steps, nburnin, niter, maxiter, seed_val) {
+  steps <- .inf_seq_steps(length(indiv_chr), n_steps)
+  null_hr <- paste(lvls, collapse = ",")
+  out_rows <- list()
+  for (st in steps) {
+    jaspNg::jasp_check_cancelled()
+    f_sub <- factor(indiv_chr[seq_len(st)], levels = lvls)
+    cnts <- as.numeric(table(f_sub))
+    m0 <- tryCatch(
+      .inf_mult_fit(cnts, null_hr, alphas, lvls, nburnin, niter, maxiter, seed_val),
+      error = function(e) NULL
+    )
+    out_rows[[length(out_rows) + 1L]] <- data.frame(
+      model   = "Null",
+      marglik = if (!is.null(m0)) as.numeric(m0$logml[["logmlH0"]]) else NA_real_,
+      step    = st,
+      stringsAsFactors = FALSE
+    )
+    out_rows[[length(out_rows) + 1L]] <- data.frame(
+      model   = "Encompassing",
+      marglik = if (!is.null(m0)) as.numeric(m0$logml[["logmlHe"]]) else NA_real_,
+      step    = st,
+      stringsAsFactors = FALSE
+    )
+    for (md in models_parsed) {
+      if (!nzchar(md$syntax)) next
       jaspNg::jasp_check_cancelled()
-      f_sub <- factor(indiv_chr[seq_len(st)], levels = lvls)
-      cnts <- as.numeric(table(f_sub))
-      m0 <- tryCatch(
-        .inf_run_mult_fit(cnts, paste(lvls, collapse = ","), alphas, lvls, nburnin, niter, maxiter, seed_val),
+      mr <- tryCatch(
+        .inf_mult_fit(cnts, md$syntax, alphas, lvls, nburnin, niter, maxiter, seed_val),
         error = function(e) NULL
       )
       out_rows[[length(out_rows) + 1L]] <- data.frame(
-        model   = "Null",
-        marglik = if (!is.null(m0)) as.numeric(m0$logml[["logmlH0"]]) else NA_real_,
+        model   = md$modelName,
+        marglik = if (!is.null(mr)) as.numeric(mr$logml[["logmlHr"]]) else NA_real_,
         step    = st,
         stringsAsFactors = FALSE
       )
-      out_rows[[length(out_rows) + 1L]] <- data.frame(
-        model   = "Encompassing",
-        marglik = if (!is.null(m0)) as.numeric(m0$logml[["logmlHe"]]) else NA_real_,
-        step    = st,
-        stringsAsFactors = FALSE
-      )
-      for (md in models_parsed) {
-        if (!nzchar(md$syntax)) next
-        mr <- tryCatch(
-          .inf_run_mult_fit(cnts, md$syntax, alphas, lvls, nburnin, niter, maxiter, seed_val),
-          error = function(e) NULL
-        )
-        out_rows[[length(out_rows) + 1L]] <- data.frame(
-          model   = md$modelName,
-          marglik = if (!is.null(mr)) as.numeric(mr$logml[["logmlHr"]]) else NA_real_,
-          step    = st,
-          stringsAsFactors = FALSE
-        )
-      }
     }
-    do.call(rbind, out_rows)
   }
+  do.call(rbind, out_rows)
+}
 
-.inf_binom_seq_step <- jaspNg::jasp_step(cache = "auto") %jasp%
-  function(indiv_fac, indiv_succ_bin, lvls, models_parsed, a_vec, b_vec, n_steps, nburnin, niter, maxiter, seed_val) {
-    n_tot <- length(indiv_fac)
-    steps <- if (n_steps == 0L) seq_len(n_tot)
-             else unique(round(c(seq.int(0L, n_tot, length.out = as.integer(n_steps)), n_tot)))[-1L]
-    steps <- steps[steps >= 1L]
-    out_rows <- list()
-    for (st in steps) {
+.inf_compute_binom_seq <- function(indiv_fac, indiv_succ_bin, lvls, models_parsed, a_vec, b_vec, n_steps, nburnin, niter, maxiter, seed_val) {
+  steps <- .inf_seq_steps(length(indiv_fac), n_steps)
+  null_hr <- paste(lvls, collapse = ",")
+  out_rows <- list()
+  for (st in steps) {
+    jaspNg::jasp_check_cancelled()
+    f_sub <- factor(indiv_fac[seq_len(st)], levels = lvls)
+    s_sub <- indiv_succ_bin[seq_len(st)]
+    succ_v <- as.numeric(tapply(s_sub, f_sub, sum))
+    succ_v[is.na(succ_v)] <- 0
+    size_v <- as.numeric(table(f_sub))
+    m0 <- tryCatch(
+      .inf_binom_fit(succ_v, size_v, null_hr, a_vec, b_vec, lvls, nburnin, niter, maxiter, seed_val),
+      error = function(e) NULL
+    )
+    out_rows[[length(out_rows) + 1L]] <- data.frame(
+      model   = "Null",
+      marglik = if (!is.null(m0)) as.numeric(m0$logml[["logmlH0"]]) else NA_real_,
+      step    = st,
+      stringsAsFactors = FALSE
+    )
+    out_rows[[length(out_rows) + 1L]] <- data.frame(
+      model   = "Encompassing",
+      marglik = if (!is.null(m0)) as.numeric(m0$logml[["logmlHe"]]) else NA_real_,
+      step    = st,
+      stringsAsFactors = FALSE
+    )
+    for (md in models_parsed) {
+      if (!nzchar(md$syntax)) next
       jaspNg::jasp_check_cancelled()
-      f_sub <- factor(indiv_fac[seq_len(st)], levels = lvls)
-      s_sub <- indiv_succ_bin[seq_len(st)]
-      succ_v <- as.numeric(tapply(s_sub, f_sub, sum))
-      succ_v[is.na(succ_v)] <- 0
-      size_v <- as.numeric(table(f_sub))
-      m0 <- tryCatch(
-        .inf_run_binom_fit(succ_v, size_v, paste(lvls, collapse = ","), a_vec, b_vec, lvls, nburnin, niter, maxiter, seed_val),
+      mr <- tryCatch(
+        .inf_binom_fit(succ_v, size_v, md$syntax, a_vec, b_vec, lvls, nburnin, niter, maxiter, seed_val),
         error = function(e) NULL
       )
       out_rows[[length(out_rows) + 1L]] <- data.frame(
-        model   = "Null",
-        marglik = if (!is.null(m0)) as.numeric(m0$logml[["logmlH0"]]) else NA_real_,
+        model   = md$modelName,
+        marglik = if (!is.null(mr)) as.numeric(mr$logml[["logmlHr"]]) else NA_real_,
         step    = st,
         stringsAsFactors = FALSE
       )
-      out_rows[[length(out_rows) + 1L]] <- data.frame(
-        model   = "Encompassing",
-        marglik = if (!is.null(m0)) as.numeric(m0$logml[["logmlHe"]]) else NA_real_,
-        step    = st,
-        stringsAsFactors = FALSE
-      )
-      for (md in models_parsed) {
-        if (!nzchar(md$syntax)) next
-        mr <- tryCatch(
-          .inf_run_binom_fit(succ_v, size_v, md$syntax, a_vec, b_vec, lvls, nburnin, niter, maxiter, seed_val),
-          error = function(e) NULL
-        )
-        out_rows[[length(out_rows) + 1L]] <- data.frame(
-          model   = md$modelName,
-          marglik = if (!is.null(mr)) as.numeric(mr$logml[["logmlHr"]]) else NA_real_,
-          step    = st,
-          stringsAsFactors = FALSE
-        )
-      }
     }
-    do.call(rbind, out_rows)
   }
+  do.call(rbind, out_rows)
+}
 
 .inf_emit_summary_table <- function(report, type_lbl, m0, rest_fits, pmp_map, opts) {
   rows_list <- list()
@@ -495,14 +535,14 @@ InformedMultinomialTestBayesian <- jaspNg::jasp_analysis(
   nburn <- as.integer(opts$mcmc_burnin)
   niter <- as.integer(opts$mcmc_burnin + opts$mcmc_samples)
   maxit <- as.integer(opts$bridge_samples)
-  seed_val <- if (isTRUE(opts$set_seed)) as.integer(opts$seed) else NULL
+  seed_val <- .norm_seed(opts$set_seed, opts$seed)
 
-  m0 <- .inf_mult_fit_step(
+  m0 <- .inf_mult_fit(
     counts_vec, paste(lvls, collapse = ","), alphas, lvls, nburn, niter, maxit, seed_val
   )
   rest_fits <- lapply(models_parsed, function(md) {
     if (!nzchar(md$syntax)) return(list(name = md$modelName, model = NULL))
-    m_r <- .inf_mult_fit_step(counts_vec, md$syntax, alphas, lvls, nburn, niter, maxit, seed_val)
+    m_r <- .inf_mult_fit(counts_vec, md$syntax, alphas, lvls, nburn, niter, maxit, seed_val)
     list(name = md$modelName, model = m_r)
   })
 
@@ -559,7 +599,7 @@ InformedMultinomialTestBayesian <- jaspNg::jasp_analysis(
       report$callout("seq_agg", "Sequential analysis requires individual-level observations (no Counts variable).",
                      level = "info", title = "Sequential analysis")
     } else {
-      seq_df <- .inf_mult_seq_step(
+      seq_df <- .inf_compute_mult_seq(
         indiv_chr, lvls, models_parsed, alphas,
         opts$sequential_analysis_number_of_steps, nburn, niter, maxit, seed_val
       )
@@ -676,14 +716,14 @@ InformedBinomialTestBayesian <- jaspNg::jasp_analysis(
   nburn <- as.integer(opts$mcmc_burnin)
   niter <- as.integer(opts$mcmc_burnin + opts$mcmc_samples)
   maxit <- as.integer(opts$bridge_samples)
-  seed_val <- if (isTRUE(opts$set_seed)) as.integer(opts$seed) else NULL
+  seed_val <- .norm_seed(opts$set_seed, opts$seed)
 
-  m0 <- .inf_binom_fit_step(
+  m0 <- .inf_binom_fit(
     succ_v, size_v, paste(lvls, collapse = ","), a_vec, b_vec, lvls, nburn, niter, maxit, seed_val
   )
   rest_fits <- lapply(models_parsed, function(md) {
     if (!nzchar(md$syntax)) return(list(name = md$modelName, model = NULL))
-    m_r <- .inf_binom_fit_step(succ_v, size_v, md$syntax, a_vec, b_vec, lvls, nburn, niter, maxit, seed_val)
+    m_r <- .inf_binom_fit(succ_v, size_v, md$syntax, a_vec, b_vec, lvls, nburn, niter, maxit, seed_val)
     list(name = md$modelName, model = m_r)
   })
 
@@ -747,7 +787,7 @@ InformedBinomialTestBayesian <- jaspNg::jasp_analysis(
       report$callout("seq_agg", "Sequential analysis requires individual-level observations (omit Sample Size).",
                      level = "info", title = "Sequential analysis")
     } else {
-      seq_df <- .inf_binom_seq_step(
+      seq_df <- .inf_compute_binom_seq(
         indiv_fac, indiv_succ_bin, lvls, models_parsed, a_vec, b_vec,
         opts$sequential_analysis_number_of_steps, nburn, niter, maxit, seed_val
       )

@@ -43,9 +43,8 @@ ABTestBayesianOptions <- jaspNg::jasp_options(
   plot_height                      = jaspNg::opt_int(default = 320L, min = 50L, max = 4000L)
 )
 
-.ab_fit_step <- jaspNg::jasp_step(cache = "auto") %jasp%
-  function(ab_df, prior_par, prior_prob, nsamples, set_seed, seed) {
-    .set_seed_opt(set_seed, seed)
+.ab_fit_impl <- function(ab_df, prior_par, prior_prob, nsamples, seed_val) {
+  run_call <- function() {
     abtest::ab_test(
       data       = ab_df,
       prior_par  = prior_par,
@@ -53,6 +52,67 @@ ABTestBayesianOptions <- jaspNg::jasp_options(
       posterior  = TRUE,
       nsamples   = as.integer(nsamples)
     )
+  }
+  if (!is.null(seed_val)) {
+    jaspNg::jasp_with_seed(seed_val, run_call())
+  } else {
+    run_call()
+  }
+}
+
+.ab_fit_step <- jaspNg::jasp_step(cache = "always") %jasp%
+  function(ab_df, prior_par, prior_prob, nsamples, seed_val) {
+    .ab_fit_impl(ab_df, prior_par, prior_prob, nsamples, seed_val)
+  }
+
+.ab_fit <- function(ab_df, prior_par, prior_prob, nsamples, seed_val) {
+  if (!is.null(seed_val)) {
+    .ab_fit_step(ab_df, prior_par, prior_prob, nsamples, seed_val)
+  } else {
+    .ab_fit_impl(ab_df, prior_par, prior_prob, nsamples, NULL)
+  }
+}
+
+.ab_post_curves_step <- jaspNg::jasp_step(cache = "auto") %jasp%
+  function(ab_obj, what) {
+    ab_ns <- asNamespace("abtest")
+    dprior_fn     <- get("dprior", envir = ab_ns)
+    qprior_fn     <- get("qprior", envir = ab_ns)
+    dposterior_fn <- get("dposterior", envir = ab_ns)
+    qposterior_fn <- get("qposterior", envir = ab_ns)
+    fitdist_fn    <- get("fitdist", envir = ab_ns)
+
+    if (identical(what, "p1p2")) {
+      fit1 <- fitdist_fn(post_samples = ab_obj$post$H1, what = "p1")
+      fit2 <- fitdist_fn(post_samples = ab_obj$post$H1, what = "p2")
+      xx <- seq(0.002, 0.998, length.out = 250L)
+      pr1 <- dprior_fn(x1 = xx, x2 = NULL, prior_par = ab_obj$input$prior_par, what = "p1", hypothesis = "H1")
+      pr2 <- dprior_fn(x1 = xx, x2 = NULL, prior_par = ab_obj$input$prior_par, what = "p2", hypothesis = "H1")
+      po1 <- dposterior_fn(x = xx, what = "p1", hypothesis = "H1", fit = fit1)
+      po2 <- dposterior_fn(x = xx, what = "p2", hypothesis = "H1", fit = fit2)
+      list(xx = xx, pr1 = pr1, po1 = po1, pr2 = pr2, po2 = po2)
+    } else {
+      fit <- fitdist_fn(post_samples = ab_obj$post$H1, what = what)
+      pr_rng <- qprior_fn(p = c(0.05, 0.95), prior_par = ab_obj$input$prior_par, what = what, hypothesis = "H1")
+      if (what %in% c("or", "rrisk")) {
+        po_rng <- qposterior_fn(p = c(0.002, 0.998), what = what, hypothesis = "H1", fit = fit)
+        pr_lo <- pr_rng[1L]
+        if (!is.finite(pr_lo) || pr_lo <= 1e-4) pr_lo <- po_rng[1L]
+        x_lo <- max(1e-3, min(c(pr_lo, po_rng[1L])))
+        x_hi <- max(c(pr_rng[2L], po_rng[2L]))
+        xx <- seq(x_lo, x_hi, length.out = 260L)
+      } else {
+        po_rng <- qposterior_fn(p = c(0.001, 0.999), what = what, hypothesis = "H1", fit = fit)
+        xlim <- range(pretty(c(pr_rng, po_rng)))
+        xx <- seq(xlim[1L], xlim[2L], length.out = 260L)
+      }
+      pr_y  <- dprior_fn(x1 = xx, x2 = NULL, prior_par = ab_obj$input$prior_par, what = what, hypothesis = "H1")
+      po_y  <- dposterior_fn(x = xx, what = what, hypothesis = "H1", fit = fit)
+      ci_lo <- qposterior_fn(p = 0.025, what = what, hypothesis = "H1", fit = fit)
+      ci_hi <- qposterior_fn(p = 0.975, what = what, hypothesis = "H1", fit = fit)
+      med   <- qposterior_fn(p = 0.5, what = what, hypothesis = "H1", fit = fit)
+      list(xx = xx, pr_y = pr_y, po_y = po_y, ci_lo = ci_lo, ci_hi = ci_hi, med = med)
+    }
   }
 
 .ab_seq_step <- jaspNg::jasp_step(cache = "auto") %jasp%
@@ -79,31 +139,58 @@ ABTestBayesianOptions <- jaspNg::jasp_options(
     list(step = steps, prob = probs, model = mods)
   }
 
-.ab_rob_step <- jaspNg::jasp_step(cache = "auto") %jasp%
-  function(ab_df, prior_prob, mu_beta, sigma_beta, nsamples,
-           mu_range, sigma_range, mu_steps, sigma_steps, bftype, set_seed, seed) {
-    .set_seed_opt(set_seed, seed)
+.ab_rob_impl <- function(ab_df, prior_prob, mu_beta, sigma_beta, nsamples,
+                         mu_range, sigma_range, mu_steps, sigma_steps, seed_val) {
+  run_call <- function() {
     mu_seq <- seq(mu_range[1L], mu_range[2L], length.out = as.integer(mu_steps))
     sg_seq <- seq(sigma_range[1L], sigma_range[2L], length.out = as.integer(sigma_steps))
     grid <- expand.grid(mu_psi = mu_seq, sigma_psi = sg_seq, KEEP.OUT.ATTRS = FALSE)
-    bf_key <- switch(bftype,
-      "BF10" = "bf10", "BF01" = "bf10",
-      "BF+0" = "bfplus0", "BF0+" = "bfplus0",
-      "BF-0" = "bfminus0", "BF0-" = "bfminus0"
-    )
-    invert <- bftype %in% c("BF01", "BF0+", "BF0-")
-    vals <- numeric(nrow(grid))
-    for (r in seq_len(nrow(grid))) {
+    n_grid <- nrow(grid)
+    lbf10 <- numeric(n_grid)
+    lbfp0 <- numeric(n_grid)
+    lbfm0 <- numeric(n_grid)
+    for (r in seq_len(n_grid)) {
       jaspNg::jasp_check_cancelled()
       pp_i <- list(mu_psi = grid$mu_psi[r], sigma_psi = grid$sigma_psi[r],
                    mu_beta = mu_beta, sigma_beta = sigma_beta)
       fit <- abtest::ab_test(data = ab_df, prior_par = pp_i, prior_prob = prior_prob,
                              nsamples = as.integer(nsamples), posterior = FALSE)
-      lbf <- as.numeric(fit$logbf[[bf_key]])
-      vals[r] <- if (invert) exp(-lbf) else exp(lbf)
+      lbf10[r] <- as.numeric(fit$logbf[["bf10"]])
+      lbfp0[r] <- as.numeric(fit$logbf[["bfplus0"]])
+      lbfm0[r] <- as.numeric(fit$logbf[["bfminus0"]])
     }
-    list(mu = grid$mu_psi, sigma = grid$sigma_psi, bf = vals)
+    list(
+      mu       = grid$mu_psi,
+      sigma    = grid$sigma_psi,
+      bf10     = lbf10,
+      bfplus0  = lbfp0,
+      bfminus0 = lbfm0
+    )
   }
+  if (!is.null(seed_val)) {
+    jaspNg::jasp_with_seed(seed_val, run_call())
+  } else {
+    run_call()
+  }
+}
+
+.ab_rob_step <- jaspNg::jasp_step(cache = "always") %jasp%
+  function(ab_df, prior_prob, mu_beta, sigma_beta, nsamples,
+           mu_range, sigma_range, mu_steps, sigma_steps, seed_val) {
+    .ab_rob_impl(ab_df, prior_prob, mu_beta, sigma_beta, nsamples,
+                 mu_range, sigma_range, mu_steps, sigma_steps, seed_val)
+  }
+
+.ab_rob <- function(ab_df, prior_prob, mu_beta, sigma_beta, nsamples,
+                    mu_range, sigma_range, mu_steps, sigma_steps, seed_val) {
+  if (!is.null(seed_val)) {
+    .ab_rob_step(ab_df, prior_prob, mu_beta, sigma_beta, nsamples,
+                 mu_range, sigma_range, mu_steps, sigma_steps, seed_val)
+  } else {
+    .ab_rob_impl(ab_df, prior_prob, mu_beta, sigma_beta, nsamples,
+                 mu_range, sigma_range, mu_steps, sigma_steps, NULL)
+  }
+}
 
 .ab_what_code <- function(nm) {
   switch(nm,
@@ -201,7 +288,8 @@ ABTestBayesian <- jaspNg::jasp_analysis(
   prior_par  <- list(mu_psi = opts$normal_prior_mean, sigma_psi = opts$normal_prior_sd, mu_beta = 0, sigma_beta = 1)
   prior_prob <- c("H1" = p_two, "H+" = p_gt, "H-" = p_lt, "H0" = p_eq)
 
-  ab_obj <- .ab_fit_step(ab_df, prior_par, prior_prob, opts$samples, opts$set_seed, opts$seed)
+  seed_val <- .norm_seed(opts$set_seed, opts$seed)
+  ab_obj <- .ab_fit(ab_df, prior_par, prior_prob, opts$samples, seed_val)
 
   rows <- list()
   if (p_eq > 0) {
@@ -278,50 +366,22 @@ ABTestBayesian <- jaspNg::jasp_analysis(
   ab_ns <- asNamespace("abtest")
   dprior_fn     <- get("dprior", envir = ab_ns)
   qprior_fn     <- get("qprior", envir = ab_ns)
-  dposterior_fn <- get("dposterior", envir = ab_ns)
-  qposterior_fn <- get("qposterior", envir = ab_ns)
-  fitdist_fn    <- get("fitdist", envir = ab_ns)
 
   if (isTRUE(opts$prior_posterior_plot)) {
     what <- .ab_what_code(opts$prior_posterior_plot_type)
+    curves <- .ab_post_curves_step(ab_obj, what)
     if (identical(what, "p1p2")) {
-      fit1 <- fitdist_fn(post_samples = ab_obj$post$H1, what = "p1")
-      fit2 <- fitdist_fn(post_samples = ab_obj$post$H1, what = "p2")
-      xx <- seq(0.002, 0.998, length.out = 250L)
-      pr1 <- dprior_fn(x1 = xx, x2 = NULL, prior_par = ab_obj$input$prior_par, what = "p1", hypothesis = "H1")
-      pr2 <- dprior_fn(x1 = xx, x2 = NULL, prior_par = ab_obj$input$prior_par, what = "p2", hypothesis = "H1")
-      po1 <- dposterior_fn(x = xx, what = "p1", hypothesis = "H1", fit = fit1)
-      po2 <- dposterior_fn(x = xx, what = "p2", hypothesis = "H1", fit = fit2)
       spec_pp <- .ab_plot_p1p2(
-        xx, list(pr1, po1, pr2, po2),
+        curves$xx, list(curves$pr1, curves$po1, curves$pr2, curves$po2),
         c("p1 Prior", "p1 Posterior", "p2 Prior", "p2 Posterior"),
         x_title = "p1 & p2", width = opts$plot_width, height = opts$plot_height
       )
     } else {
-      fit <- fitdist_fn(post_samples = ab_obj$post$H1, what = what)
-      pr_rng <- qprior_fn(p = c(0.05, 0.95), prior_par = ab_obj$input$prior_par, what = what, hypothesis = "H1")
-      if (what %in% c("or", "rrisk")) {
-        po_rng <- qposterior_fn(p = c(0.002, 0.998), what = what, hypothesis = "H1", fit = fit)
-        pr_lo <- pr_rng[1L]
-        if (!is.finite(pr_lo) || pr_lo <= 1e-4) pr_lo <- po_rng[1L]
-        x_lo <- max(1e-3, min(c(pr_lo, po_rng[1L])))
-        x_hi <- max(c(pr_rng[2L], po_rng[2L]))
-        xx <- seq(x_lo, x_hi, length.out = 260L)
-      } else {
-        po_rng <- qposterior_fn(p = c(0.001, 0.999), what = what, hypothesis = "H1", fit = fit)
-        xlim <- range(pretty(c(pr_rng, po_rng)))
-        xx <- seq(xlim[1L], xlim[2L], length.out = 260L)
-      }
-      pr_y <- dprior_fn(x1 = xx, x2 = NULL, prior_par = ab_obj$input$prior_par, what = what, hypothesis = "H1")
-      po_y <- dposterior_fn(x = xx, what = what, hypothesis = "H1", fit = fit)
-      ci_lo <- qposterior_fn(p = 0.025, what = what, hypothesis = "H1", fit = fit)
-      ci_hi <- qposterior_fn(p = 0.975, what = what, hypothesis = "H1", fit = fit)
-      med   <- qposterior_fn(p = 0.5, what = what, hypothesis = "H1", fit = fit)
       null_x <- if (what %in% c("or", "rrisk")) 1.0 else 0.0
       spec_pp <- .plot_prior_posterior_at(
-        x = xx, prior_density = pr_y, posterior_density = po_y,
+        x = curves$xx, prior_density = curves$pr_y, posterior_density = curves$po_y,
         bf10 = as.numeric(ab_obj$bf[["bf10"]]),
-        null_x = null_x, median = med, ci_lower = ci_lo, ci_upper = ci_hi, ci_level = 0.95,
+        null_x = null_x, median = curves$med, ci_lower = curves$ci_lo, ci_upper = curves$ci_hi, ci_level = 0.95,
         parameter_label = .ab_what_label(what),
         hypothesis = "two-sided", bf_type = bf_type,
         show_pizza = TRUE, show_savage_dickey = identical(what, "logor"), show_cri = TRUE,
@@ -351,15 +411,24 @@ ABTestBayesian <- jaspNg::jasp_analysis(
     if (mu_rng[1L] >= mu_rng[2L] || sg_rng[1L] >= sg_rng[2L]) {
       jaspNg::jasp_validation_error("Robustness plot lower bounds must be strictly less than upper bounds.")
     }
-    rob <- .ab_rob_step(
+    rob <- .ab_rob(
       ab_df, prior_prob, 0, 1, opts$samples,
       mu_rng, sg_rng,
       opts$bf_robustness_plot_steps_prior_mean, opts$bf_robustness_plot_steps_prior_sd,
-      opts$bf_robustness_plot_type, opts$set_seed, opts$seed
+      seed_val
     )
+    bftype <- opts$bf_robustness_plot_type
+    bf_key <- switch(bftype,
+      "BF10" = "bf10", "BF01" = "bf10",
+      "BF+0" = "bfplus0", "BF0+" = "bfplus0",
+      "BF-0" = "bfminus0", "BF0-" = "bfminus0"
+    )
+    invert <- bftype %in% c("BF01", "BF0+", "BF0-")
+    lbf_vals <- rob[[bf_key]]
+    bf_vals <- if (invert) exp(-lbf_vals) else exp(lbf_vals)
     spec_rob <- .plot_ab_robustness_heatmap(
-      mu_vals = rob$mu, sigma_vals = rob$sigma, bf_vals = rob$bf,
-      bf_label = opts$bf_robustness_plot_type,
+      mu_vals = rob$mu, sigma_vals = rob$sigma, bf_vals = bf_vals,
+      bf_label = bftype,
       width = opts$plot_width, height = opts$plot_height
     )
     report$plot("plots/robustness", "Bayes Factor Robustness Check", spec_rob,
