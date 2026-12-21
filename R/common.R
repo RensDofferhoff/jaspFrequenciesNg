@@ -42,43 +42,11 @@
 }
 
 .parse_formula_num <- function(val, default = NA_real_, name = "value") {
-  if (is.null(val)) return(default)
-  if (is.list(val)) {
-    if (!is.null(val$value)) val <- val$value
-    else if (length(val) > 0L) val <- val[[1L]]
-    else return(default)
-  }
-  if (is.numeric(val)) {
-    v <- as.numeric(val)[1L]
-    if (!is.finite(v)) jaspNg::jasp_validation_error(sprintf("Invalid numeric value for '%s'.", name))
-    return(v)
-  }
-  s <- trimws(as.character(val)[1L])
-  if (!nzchar(s)) return(default)
-  num <- suppressWarnings(as.numeric(s))
-  if (!is.na(num) && is.finite(num)) return(num)
-
-  env <- list2env(list(
-    `+` = `+`, `-` = `-`, `*` = `*`, `/` = `/`, `^` = `^`, `(` = `(`,
-    sqrt = sqrt, exp = exp, log = log, abs = abs, pi = pi
-  ), parent = emptyenv())
-  parsed <- tryCatch(parse(text = s), error = function(e) NULL)
-  if (is.null(parsed) || length(parsed) != 1L) {
-    jaspNg::jasp_validation_error(sprintf("Invalid expression for '%s': '%s'", name, s))
-  }
-  res <- tryCatch(eval(parsed[[1L]], envir = env), error = function(e) NULL)
-  if (!is.numeric(res) || length(res) != 1L || !is.finite(res)) {
-    jaspNg::jasp_validation_error(sprintf("Expression for '%s' must evaluate to a finite number: '%s'", name, s))
-  }
-  as.numeric(res)
+  jaspNg::jasp_parse_formula_num(val, default = default, name = name)
 }
 
 .raw_formula_str <- function(val, parsed_num) {
-  if (is.list(val) && !is.null(val$value)) val <- val$value
-  if (is.character(val) && length(val) >= 1L && nzchar(trimws(val[1L]))) {
-    return(trimws(val[1L]))
-  }
-  format(parsed_num)
+  jaspNg::jasp_raw_formula_str(val, parsed_num)
 }
 
 .recode_bf <- function(bf10, bf_type = "BF10", log_bf10 = NULL) {
