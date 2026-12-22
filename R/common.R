@@ -6,13 +6,7 @@
 }
 
 .vovk_sellke_mpr <- function(p) {
-  p <- as.numeric(p)
-  vapply(p, function(pi) {
-    if (!is.finite(pi) || pi < 0) return(NA_real_)
-    if (pi == 0) return(Inf)
-    if (pi >= exp(-1)) return(1.0)
-    1.0 / (-exp(1) * pi * log(pi))
-  }, numeric(1L))
+  jaspBayesNg::jb_vovk_sellke_mpr(p)
 }
 
 .make_fn <- function(texts) {
@@ -50,19 +44,7 @@
 }
 
 .recode_bf <- function(bf10, bf_type = "BF10", log_bf10 = NULL) {
-  bf10 <- as.numeric(bf10)
-  if (identical(bf_type, "BF01")) {
-    out <- ifelse(is.na(bf10), NA_real_, ifelse(is.infinite(bf10), 0.0, ifelse(bf10 == 0, Inf, 1.0 / bf10)))
-    return(out)
-  }
-  if (identical(bf_type, "LogBF10")) {
-    if (!is.null(log_bf10) && length(log_bf10) == length(bf10)) {
-      return(as.numeric(log_bf10))
-    }
-    out <- ifelse(is.na(bf10), NA_real_, ifelse(is.infinite(bf10), Inf, ifelse(bf10 <= 0, -Inf, log(bf10))))
-    return(out)
-  }
-  bf10
+  jaspBayesNg::jb_recode_bf(bf10, bf_type, log_bf10 = log_bf10)
 }
 
 .bf_col_label <- function(bf_type = "BF10", alternative = "twoSided") {

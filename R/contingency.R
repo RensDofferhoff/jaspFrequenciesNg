@@ -401,7 +401,7 @@ ContingencyTablesBayesianOptions <- jaspNg::jasp_options(
       BayesFactor::posterior(bf_obj, iterations = 10000L)
     }
   }
-  list(lbf10 = lbf10, bf10 = exp(lbf10), post_samples = post_samples, dim = dim(mat_clean),
+  list(lbf10 = lbf10, bf10 = jaspBayesNg::jb_safe_exp(lbf10), post_samples = post_samples, dim = dim(mat_clean),
        yr = rowSums(mat_clean), yc = colSums(mat_clean), n = sum(mat_clean))
 }
 
@@ -997,20 +997,29 @@ ContingencyTablesBayesian <- jaspNg::jasp_analysis(
         bf10 <- fit$bf10
         if (!identical(opts$sampling_model, "hypergeometric") &&
             opts$alternative %in% c("greater", "less") &&
-            all(dim(st$mat) == 2L) && !is.null(fit$post_samples)) {
-          if (opts$sampling_model %in% c("poisson", "jointMultinomial")) {
-            lor <- .ct_bayes_log_or_samples(fit, opts$sampling_model)
-            prop_c <- if (identical(opts$alternative, "greater")) mean(lor >= 0) else mean(lor < 0)
-          } else {
-            th <- as.data.frame(fit$post_samples[, 7L:10L, drop = FALSE])
-            prop_c <- if (identical(opts$sampling_model, "independentMultinomialRowsFixed")) {
-              if (identical(opts$alternative, "greater")) mean(th[, 1L] > th[, 2L]) else mean(th[, 1L] < th[, 2L])
+            all(dim(st$mat) == 2L)) {
+          # Exact deterministic one-sided posterior probability via independent Beta
+          # marginals under Gunel & Dickey (1974) prior concentration a >= 1
+          # (avoids finite MCMC zero-collapse on extreme opposing tails).
+          m_cnt <- matrix(as.numeric(as.integer(round(st$mat))), nrow = 2L, ncol = 2L)
+          a_pr  <- as.numeric(opts$prior_concentration)
+          n11 <- m_cnt[1L, 1L]; n12 <- m_cnt[1L, 2L]
+          n21 <- m_cnt[2L, 1L]; n22 <- m_cnt[2L, 2L]
+          log_prop <- if (identical(opts$sampling_model, "independentMultinomialColumnsFixed")) {
+            if (identical(opts$alternative, "greater")) {
+              jaspBayesNg::jb_beta_gt_prob_log(n11 + a_pr, n21 + a_pr, n12 + a_pr, n22 + a_pr)
             } else {
-              if (identical(opts$alternative, "greater")) mean(th[, 1L] > th[, 3L]) else mean(th[, 1L] < th[, 3L])
+              jaspBayesNg::jb_beta_gt_prob_log(n12 + a_pr, n22 + a_pr, n11 + a_pr, n21 + a_pr)
+            }
+          } else {
+            if (identical(opts$alternative, "greater")) {
+              jaspBayesNg::jb_beta_gt_prob_log(n11 + a_pr, n12 + a_pr, n21 + a_pr, n22 + a_pr)
+            } else {
+              jaspBayesNg::jb_beta_gt_prob_log(n21 + a_pr, n22 + a_pr, n11 + a_pr, n12 + a_pr)
             }
           }
-          lbf <- lbf + log(prop_c) - log(0.5)
-          bf10 <- exp(lbf)
+          lbf <- lbf + log_prop - log(0.5)
+          bf10 <- jaspBayesNg::jb_safe_exp(lbf)
         }
         fit$bf10_adj <- bf10
         fit$lbf10_adj <- lbf

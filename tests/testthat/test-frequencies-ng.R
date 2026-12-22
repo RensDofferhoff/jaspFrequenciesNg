@@ -774,3 +774,110 @@ test_that("Layer 4: Wave 2B regressions — Binomial counts, McNemar, LogLinear 
   expect_identical(main_tbl$rows[[1L]]$row_level, "Zebra")
   expect_identical(main_tbl$rows[[2L]]$row_level, "Alpha")
 })
+
+test_that("Layer 5: Deterministic one-sided 2x2 Bayesian contingency table BFs (no MCMC zero-collapse)", {
+  make_2x2_df <- function(mat) {
+    data.frame(
+      R = factor(c("R1", "R1", "R2", "R2"), levels = c("R1", "R2")),
+      C = factor(c("C1", "C2", "C1", "C2"), levels = c("C1", "C2")),
+      N = as.integer(c(mat[1L, 1L], mat[1L, 2L], mat[2L, 1L], mat[2L, 2L]))
+    )
+  }
+
+  # 1. Extreme opposing tail [[12, 1], [1, 12]] under jointMultinomial, a = 1, alternative = "less"
+  #    Must deterministically equal 0.1205876351765 (never 0 and invariant to MCMC seed).
+  df_ext <- make_2x2_df(matrix(c(12L, 1L, 1L, 12L), nrow = 2L, ncol = 2L))
+  r_ext_1 <- jaspNg::jasp_test_run(
+    jaspFrequenciesNg::ContingencyTablesBayesian, df_ext,
+    list(rows = list("R"), columns = list("C"), counts = "N",
+         samplingModel = "jointMultinomial", priorConcentration = 1.0,
+         alternative = "less", setSeed = TRUE, seed = 1L)
+  )
+  r_ext_2 <- jaspNg::jasp_test_run(
+    jaspFrequenciesNg::ContingencyTablesBayesian, df_ext,
+    list(rows = list("R"), columns = list("C"), counts = "N",
+         samplingModel = "jointMultinomial", priorConcentration = 1.0,
+         alternative = "less", setSeed = TRUE, seed = 999L)
+  )
+  bf_ext_1 <- r_ext_1$table("bf_1_R_C")$rows[[1L]]$value
+  bf_ext_2 <- r_ext_2$table("bf_1_R_C")$rows[[1L]]$value
+  expect_equal(bf_ext_1, 0.1205876351765, tolerance = 1e-10)
+  expect_identical(bf_ext_1, bf_ext_2)
+
+  # Verify BF01 and LogBF10 display scales stay exact on the opposing tail
+  r_ext_log <- jaspNg::jasp_test_run(
+    jaspFrequenciesNg::ContingencyTablesBayesian, df_ext,
+    list(rows = list("R"), columns = list("C"), counts = "N",
+         samplingModel = "jointMultinomial", priorConcentration = 1.0,
+         alternative = "less", bayesFactorType = "LogBF10", setSeed = TRUE, seed = 1L)
+  )
+  expect_equal(r_ext_log$table("bf_1_R_C")$rows[[1L]]$value, log(0.1205876351765), tolerance = 1e-10)
+
+  # 2. Moderate tables across ALL 4 non-hypergeometric sampling models and BOTH one-sided alternatives
+  #    Check exact agreement with jb_beta_gt_prob_log, sign direction, and 0.5*(BF_+0 + BF_-0) == BF_10.
+  mod_mats <- list(
+    matrix(c(8L, 5L, 4L, 7L), nrow = 2L, ncol = 2L),
+    matrix(c(10L, 3L, 2L, 9L), nrow = 2L, ncol = 2L)
+  )
+  sampling_models <- c(
+    "poisson",
+    "jointMultinomial",
+    "independentMultinomialRowsFixed",
+    "independentMultinomialColumnsFixed"
+  )
+  a_pr <- 1.0
+
+  for (mat in mod_mats) {
+    df_m <- make_2x2_df(mat)
+    log_p_gt <- jaspBayesNg::jb_beta_gt_prob_log(mat[1L, 1L] + a_pr, mat[1L, 2L] + a_pr,
+                                                 mat[2L, 1L] + a_pr, mat[2L, 2L] + a_pr)
+    log_p_lt <- jaspBayesNg::jb_beta_gt_prob_log(mat[2L, 1L] + a_pr, mat[2L, 2L] + a_pr,
+                                                 mat[1L, 1L] + a_pr, mat[1L, 2L] + a_pr)
+
+    for (sm in sampling_models) {
+      r_two <- jaspNg::jasp_test_run(
+        jaspFrequenciesNg::ContingencyTablesBayesian, df_m,
+        list(rows = list("R"), columns = list("C"), counts = "N",
+             samplingModel = sm, priorConcentration = a_pr,
+             alternative = "twoSided", setSeed = TRUE, seed = 1L)
+      )
+      r_gt <- jaspNg::jasp_test_run(
+        jaspFrequenciesNg::ContingencyTablesBayesian, df_m,
+        list(rows = list("R"), columns = list("C"), counts = "N",
+             samplingModel = sm, priorConcentration = a_pr,
+             alternative = "greater", setSeed = TRUE, seed = 1L)
+      )
+      r_lt <- jaspNg::jasp_test_run(
+        jaspFrequenciesNg::ContingencyTablesBayesian, df_m,
+        list(rows = list("R"), columns = list("C"), counts = "N",
+             samplingModel = sm, priorConcentration = a_pr,
+             alternative = "less", setSeed = TRUE, seed = 1L)
+      )
+      bf_two <- r_two$table("bf_1_R_C")$rows[[1L]]$value
+      bf_gt  <- r_gt$table("bf_1_R_C")$rows[[1L]]$value
+      bf_lt  <- r_lt$table("bf_1_R_C")$rows[[1L]]$value
+
+      expect_equal(bf_gt, bf_two * exp(log_p_gt) / 0.5, tolerance = 1e-11, info = paste(sm, "greater"))
+      expect_equal(bf_lt, bf_two * exp(log_p_lt) / 0.5, tolerance = 1e-11, info = paste(sm, "less"))
+      expect_equal(0.5 * (bf_gt + bf_lt), bf_two, tolerance = 1e-11, info = paste(sm, "mixture identity"))
+      expect_gt(bf_gt, bf_two)
+      expect_lt(bf_lt, bf_two)
+    }
+  }
+
+  # Verify descending rowOrder flips the direction cleanly (n11*n22 < n12*n21 => BF_-0 > BF_10 > BF_+0)
+  df_flip <- make_2x2_df(matrix(c(10L, 3L, 2L, 9L), nrow = 2L, ncol = 2L))
+  r_fl_gt <- jaspNg::jasp_test_run(
+    jaspFrequenciesNg::ContingencyTablesBayesian, df_flip,
+    list(rows = list("R"), columns = list("C"), counts = "N",
+         samplingModel = "independentMultinomialColumnsFixed", priorConcentration = 1.0,
+         alternative = "greater", rowOrder = "descending", setSeed = TRUE, seed = 1L)
+  )
+  r_fl_lt <- jaspNg::jasp_test_run(
+    jaspFrequenciesNg::ContingencyTablesBayesian, df_flip,
+    list(rows = list("R"), columns = list("C"), counts = "N",
+         samplingModel = "independentMultinomialColumnsFixed", priorConcentration = 1.0,
+         alternative = "less", rowOrder = "descending", setSeed = TRUE, seed = 1L)
+  )
+  expect_gt(r_fl_lt$table("bf_1_R_C")$rows[[1L]]$value, r_fl_gt$table("bf_1_R_C")$rows[[1L]]$value)
+})
