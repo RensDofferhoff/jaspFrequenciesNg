@@ -59,7 +59,13 @@ RegressionLogLinearBayesianOptions <- jaspNg::jasp_options(
 
   for (fv in facs) {
     if (nlevels(sub[[fv]]) < 2L) {
-      jaspNg::jasp_validation_error(sprintf("Factor '%s' must have at least 2 levels.", .disp(data, fv)))
+      fv_disp <- .disp(data, fv)
+      jaspNg::jasp_validation_error(
+        sprintf("Factor '%s' must have at least 2 levels.", fv_disp),
+        option = "factors",
+        variable = fv_disp,
+        code = "min_levels"
+      )
     }
     if (isTRUE(shift_ref_to_last)) {
       lev <- levels(sub[[fv]])

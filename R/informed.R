@@ -675,7 +675,11 @@ InformedBinomialTestBayesian <- jaspNg::jasp_analysis(
     f <- .to_factor(sub[[fac_col]])
     s_fac <- .to_factor(sub[[suc_col]])
     if (nlevels(s_fac) != 2L) {
-      jaspNg::jasp_validation_error("The Successes variable must have exactly two levels when Sample Size is omitted.")
+      jaspNg::jasp_validation_error(
+        "The Successes variable must have exactly two levels when Sample Size is omitted.",
+        option = "successes",
+        variable = .disp(data, suc_col)
+      )
     }
     lvls <- levels(f)
     tbl <- table(f, s_fac)

@@ -549,7 +549,15 @@ ContingencyTables <- jaspNg::jasp_analysis(
         identical(opts$column_order, "descending")
       )
       if (length(st_info$row_lvls) < 2L || length(st_info$col_lvls) < 2L) {
-        jaspNg::jasp_validation_error(sprintf("Both '%s' and '%s' must have at least 2 levels.", r_disp, c_disp))
+        msg <- sprintf("Both '%s' and '%s' must have at least 2 levels.", r_disp, c_disp)
+        oerrs <- list()
+        if (length(st_info$row_lvls) < 2L) {
+          oerrs[[length(oerrs) + 1L]] <- jaspNg::jasp_option_error("rows", msg, variable = r_disp, code = "min_levels")
+        }
+        if (length(st_info$col_lvls) < 2L) {
+          oerrs[[length(oerrs) + 1L]] <- jaspNg::jasp_option_error("columns", msg, variable = c_disp, code = "min_levels")
+        }
+        jaspNg::jasp_validation_error(msg, option_errors = oerrs)
       }
 
       # 1. Main table
@@ -983,7 +991,15 @@ ContingencyTablesBayesian <- jaspNg::jasp_analysis(
         identical(opts$column_order, "descending")
       )
       if (length(st_info$row_lvls) < 2L || length(st_info$col_lvls) < 2L) {
-        jaspNg::jasp_validation_error(sprintf("Both '%s' and '%s' must have at least 2 levels.", r_disp, c_disp))
+        msg <- sprintf("Both '%s' and '%s' must have at least 2 levels.", r_disp, c_disp)
+        oerrs <- list()
+        if (length(st_info$row_lvls) < 2L) {
+          oerrs[[length(oerrs) + 1L]] <- jaspNg::jasp_option_error("rows", msg, variable = r_disp, code = "min_levels")
+        }
+        if (length(st_info$col_lvls) < 2L) {
+          oerrs[[length(oerrs) + 1L]] <- jaspNg::jasp_option_error("columns", msg, variable = c_disp, code = "min_levels")
+        }
+        jaspNg::jasp_validation_error(msg, option_errors = oerrs)
       }
 
       # 1. Main table

@@ -1,7 +1,7 @@
 # BinomialTest and BinomialTestBayesian (`jaspFrequenciesNg`).
 
 BinomialTestOptions <- jaspNg::jasp_options(
-  variables                  = jaspNg::opt_vars(default = character(0)),
+  variables                  = jaspNg::opt_vars(default = character(0), max_levels = 50L),
   counts                     = jaspNg::opt_var(default = ""),
   test_value                 = jaspNg::opt_any(default = "0.5"),
   alternative                = jaspNg::opt_enum(c("twoSided", "greater", "less"), default = "twoSided"),
@@ -15,7 +15,7 @@ BinomialTestOptions <- jaspNg::jasp_options(
 )
 
 BinomialTestBayesianOptions <- jaspNg::jasp_options(
-  variables                             = jaspNg::opt_vars(default = character(0)),
+  variables                             = jaspNg::opt_vars(default = character(0), max_levels = 50L),
   counts                                = jaspNg::opt_var(default = ""),
   test_value                            = jaspNg::opt_any(default = "0.5"),
   alternative                           = jaspNg::opt_enum(c("twoSided", "greater", "less"), default = "twoSided"),
@@ -226,7 +226,10 @@ BinomialTest <- jaspNg::jasp_analysis(
     vec <- droplevels(vec_raw[ok_v])
     lvls <- levels(vec)
     if (length(lvls) == 0L) {
-      jaspNg::jasp_validation_error(sprintf("Variable '%s' has no valid factor levels.", v_disp))
+      jaspNg::jasp_validation_error(
+        sprintf("Variable '%s' has no valid factor levels.", v_disp),
+        option = "variables", variable = v_disp
+      )
     }
     if (!is.null(cnt_int)) {
       cnt_v <- cnt_int[ok_v]
@@ -236,12 +239,18 @@ BinomialTest <- jaspNg::jasp_analysis(
       }
       n_tot <- as.integer(sum(cnt_by_lvl))
       if (n_tot <= 0L) {
-        jaspNg::jasp_validation_error(sprintf("Variable '%s' has no valid observations.", v_disp))
+        jaspNg::jasp_validation_error(
+          sprintf("Variable '%s' has no valid observations.", v_disp),
+          option = "variables", variable = v_disp
+        )
       }
     } else {
       n_tot <- length(vec)
       if (n_tot == 0L) {
-        jaspNg::jasp_validation_error(sprintf("Variable '%s' has no valid factor levels.", v_disp))
+        jaspNg::jasp_validation_error(
+          sprintf("Variable '%s' has no valid factor levels.", v_disp),
+          option = "variables", variable = v_disp
+        )
       }
       cnt_by_lvl <- stats::setNames(as.integer(vapply(lvls, function(lv) sum(vec == lv), integer(1L))), lvls)
     }
@@ -377,7 +386,10 @@ BinomialTestBayesian <- jaspNg::jasp_analysis(
     vec <- droplevels(vec_raw[ok_v])
     lvls <- levels(vec)
     if (length(lvls) == 0L) {
-      jaspNg::jasp_validation_error(sprintf("Variable '%s' has no valid factor levels.", v_disp))
+      jaspNg::jasp_validation_error(
+        sprintf("Variable '%s' has no valid factor levels.", v_disp),
+        option = "variables", variable = v_disp
+      )
     }
     if (!is.null(cnt_int)) {
       cnt_v <- cnt_int[ok_v]
@@ -387,7 +399,10 @@ BinomialTestBayesian <- jaspNg::jasp_analysis(
       }
       n_tot <- as.integer(sum(cnt_by_lvl))
       if (n_tot <= 0L) {
-        jaspNg::jasp_validation_error(sprintf("Variable '%s' has no valid observations.", v_disp))
+        jaspNg::jasp_validation_error(
+          sprintf("Variable '%s' has no valid observations.", v_disp),
+          option = "variables", variable = v_disp
+        )
       }
       seq_chr <- if (isTRUE(opts$bf_sequential_plot)) {
         rep(as.character(vec), times = cnt_v)
@@ -397,7 +412,10 @@ BinomialTestBayesian <- jaspNg::jasp_analysis(
     } else {
       n_tot <- length(vec)
       if (n_tot == 0L) {
-        jaspNg::jasp_validation_error(sprintf("Variable '%s' has no valid factor levels.", v_disp))
+        jaspNg::jasp_validation_error(
+          sprintf("Variable '%s' has no valid factor levels.", v_disp),
+          option = "variables", variable = v_disp
+        )
       }
       cnt_by_lvl <- stats::setNames(as.integer(vapply(lvls, function(lv) sum(vec == lv), integer(1L))), lvls)
       seq_chr <- if (isTRUE(opts$bf_sequential_plot)) as.character(vec) else character(0)
