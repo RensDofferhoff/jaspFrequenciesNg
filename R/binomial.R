@@ -148,6 +148,9 @@ BinomialTestBayesianOptions <- jaspNg::jasp_options(
   if (any(cnt_num != round(cnt_num))) {
     jaspNg::jasp_validation_error("Counts must contain only integer values.")
   }
+  if (any(cnt_num > .Machine$integer.max) || sum(cnt_num) > .Machine$integer.max) {
+    jaspNg::jasp_validation_error("Counts exceed maximum supported integer value.")
+  }
   as.integer(round(cnt_num))
 }
 
@@ -238,7 +241,7 @@ BinomialTest <- jaspNg::jasp_analysis(
         cnt_by_lvl[li] <- as.integer(sum(cnt_v[vec == lvls[li]]))
       }
       n_tot <- as.integer(sum(cnt_by_lvl))
-      if (n_tot <= 0L) {
+      if (is.na(n_tot) || n_tot <= 0L) {
         jaspNg::jasp_validation_error(
           sprintf("Variable '%s' has no valid observations.", v_disp),
           option = "variables", variable = v_disp
@@ -398,7 +401,7 @@ BinomialTestBayesian <- jaspNg::jasp_analysis(
         cnt_by_lvl[li] <- as.integer(sum(cnt_v[vec == lvls[li]]))
       }
       n_tot <- as.integer(sum(cnt_by_lvl))
-      if (n_tot <= 0L) {
+      if (is.na(n_tot) || n_tot <= 0L) {
         jaspNg::jasp_validation_error(
           sprintf("Variable '%s' has no valid observations.", v_disp),
           option = "variables", variable = v_disp

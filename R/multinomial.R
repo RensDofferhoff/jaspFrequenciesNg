@@ -120,7 +120,8 @@ MultinomialTestBayesianOptions <- jaspNg::jasp_options(
   }
 
   nlev <- length(counts_vec)
-  if (nlev < 1L) jaspNg::jasp_validation_error("Factor must have at least 1 level.")
+  if (nlev < 2L) jaspNg::jasp_validation_error("Factor must have at least 2 levels for a multinomial test.")
+  if (sum(counts_vec) <= 0L) jaspNg::jasp_validation_error("Total count must be greater than 0.")
 
   # Build hypotheses list
   hyps <- list()

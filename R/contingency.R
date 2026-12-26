@@ -203,7 +203,9 @@ ContingencyTablesBayesianOptions <- jaspNg::jasp_options(
   if (length(active_metrics) > 1L) {
     cols[[length(cols) + 1L]] <- jaspNg::jasp_col("metric", "", "string")
   }
-  obs_only_int <- identical(active_metrics, "counts") && !counts_fp && !isTRUE(opts$counts_hidden_small_counts)
+  max_tot <- max(vapply(strata_info$strata, function(st) sum(st$mat), numeric(1L)), 0)
+  obs_only_int <- identical(active_metrics, "counts") && !counts_fp && !isTRUE(opts$counts_hidden_small_counts) &&
+    is.finite(max_tot) && max_tot <= .Machine$integer.max
   for (ci in seq_along(col_lvls)) {
     ctype <- if (isTRUE(opts$counts_hidden_small_counts) && show_obs && length(active_metrics) == 1L) "string"
              else if (obs_only_int) "int" else "number"
@@ -385,6 +387,9 @@ ContingencyTablesBayesianOptions <- jaspNg::jasp_options(
     independentMultinomialColumnsFixed = "cols",
     NULL
   )
+  if (any(!is.finite(mat)) || any(mat < 0) || any(mat > .Machine$integer.max) || sum(mat) > .Machine$integer.max) {
+    jaspNg::jasp_validation_error("Counts exceed maximum supported integer value for Bayesian Contingency Tables.")
+  }
   mat_clean <- unname(matrix(as.integer(round(mat)), nrow = nrow(mat), ncol = ncol(mat)))
   bf_obj <- BayesFactor::contingencyTableBF(
     mat_clean,
@@ -512,7 +517,10 @@ ContingencyTables <- jaspNg::jasp_analysis(
       jaspNg::jasp_validation_error("Counts must be finite and non-negative.")
     }
   }
-  counts_fp <- nzchar(cnt_var) && any((stats::na.omit(sub[[cnt_var]]) %% 1) != 0)
+  counts_fp <- nzchar(cnt_var) && any({
+    cv_chk <- stats::na.omit(as.numeric(sub[[cnt_var]]))
+    cv_chk[is.finite(cv_chk)] != round(cv_chk[is.finite(cv_chk)])
+  })
   layer_disps <- vapply(layer_vars, function(v) .disp(data, v), character(1L))
   layer_keys  <- if (length(layer_vars) > 0L) paste0("lay_", seq_along(layer_vars)) else character(0)
 
@@ -751,7 +759,8 @@ ContingencyTables <- jaspNg::jasp_analysis(
           }
           if (isTRUE(opts$phi_and_cramers_v)) {
             phi_v <- if (!is.null(assoc) && !is.na(assoc$phi)) {
-              sgn <- if (all(dim(m) == 2L) && (m[1L, 1L] * m[2L, 2L] - m[1L, 2L] * m[2L, 1L]) < 0) -1 else 1
+              det2 <- if (all(dim(m) == 2L)) m[1L, 1L] * m[2L, 2L] - m[1L, 2L] * m[2L, 1L] else 1
+              sgn <- if (is.finite(det2) && det2 < 0) -1 else 1
               sgn * as.numeric(assoc$phi)
             } else NaN
             cram_v <- if (!is.null(assoc)) as.numeric(assoc$cramer) else NaN
@@ -761,8 +770,8 @@ ContingencyTables <- jaspNg::jasp_analysis(
           if (isTRUE(opts$lambda)) {
             n <- sum(m); cs <- colSums(m); rs <- rowSums(m)
             rmax <- apply(m, 1L, max); cmax <- apply(m, 2L, max)
-            lr <- if ((n - max(cs)) > 0) (sum(rmax) - max(cs)) / (n - max(cs)) else NaN
-            lc <- if ((n - max(rs)) > 0) (sum(cmax) - max(rs)) / (n - max(rs)) else NaN
+            lr <- if (is.finite(n) && (n - max(cs)) > 0) (sum(rmax) - max(cs)) / (n - max(cs)) else NaN
+            lc <- if (is.finite(n) && (n - max(rs)) > 0) (sum(cmax) - max(rs)) / (n - max(rs)) else NaN
             ls <- 0.5 * (lr + lc)
             nom_rows[[length(nom_rows) + 1L]] <- fill_layer_row(list(measure = "Lambda (rows)", value = lr), st)
             nom_rows[[length(nom_rows) + 1L]] <- fill_layer_row(list(measure = "Lambda (columns)", value = lc), st)
@@ -770,13 +779,17 @@ ContingencyTables <- jaspNg::jasp_analysis(
           }
           if (isTRUE(opts$uncertainty_coefficient)) {
             n <- sum(m)
-            p_rc <- m / n; p_r <- rowSums(m) / n; p_c <- colSums(m) / n
-            ent <- function(p) { p <- p[p > 0]; -sum(p * log(p)) }
-            hr <- ent(p_r); hc <- ent(p_c); hrc <- ent(p_rc)
-            mi <- hr + hc - hrc
-            ur <- if (hr > 0) mi / hr else NaN
-            uc <- if (hc > 0) mi / hc else NaN
-            us <- if ((hr + hc) > 0) 2 * mi / (hr + hc) else NaN
+            if (!is.finite(n) || n <= 0) {
+              ur <- NaN; uc <- NaN; us <- NaN
+            } else {
+              p_rc <- m / n; p_r <- rowSums(m) / n; p_c <- colSums(m) / n
+              ent <- function(p) { p <- p[is.finite(p) & p > 0]; if (length(p) == 0L) 0 else -sum(p * log(p)) }
+              hr <- ent(p_r); hc <- ent(p_c); hrc <- ent(p_rc)
+              mi <- hr + hc - hrc
+              ur <- if (is.finite(hr) && hr > 0) mi / hr else NaN
+              uc <- if (is.finite(hc) && hc > 0) mi / hc else NaN
+              us <- if (is.finite(hr + hc) && (hr + hc) > 0) 2 * mi / (hr + hc) else NaN
+            }
             nom_rows[[length(nom_rows) + 1L]] <- fill_layer_row(list(measure = "Uncertainty coefficient (rows)", value = ur), st)
             nom_rows[[length(nom_rows) + 1L]] <- fill_layer_row(list(measure = "Uncertainty coefficient (columns)", value = uc), st)
             nom_rows[[length(nom_rows) + 1L]] <- fill_layer_row(list(measure = "Uncertainty coefficient (symmetric)", value = us), st)
@@ -940,8 +953,14 @@ ContingencyTablesBayesian <- jaspNg::jasp_analysis(
     if (any(sub[[cnt_var]] < 0, na.rm = TRUE) || any(is.infinite(sub[[cnt_var]]), na.rm = TRUE)) {
       jaspNg::jasp_validation_error("Counts must be finite and non-negative.")
     }
+    if (any(sub[[cnt_var]] > .Machine$integer.max, na.rm = TRUE) || sum(sub[[cnt_var]], na.rm = TRUE) > .Machine$integer.max) {
+      jaspNg::jasp_validation_error("Counts exceed maximum supported integer value for Bayesian Contingency Tables.")
+    }
   }
-  counts_fp <- nzchar(cnt_var) && any((stats::na.omit(sub[[cnt_var]]) %% 1) != 0)
+  counts_fp <- nzchar(cnt_var) && any({
+    cv_chk <- stats::na.omit(as.numeric(sub[[cnt_var]]))
+    cv_chk[is.finite(cv_chk)] != round(cv_chk[is.finite(cv_chk)])
+  })
   layer_disps <- vapply(layer_vars, function(v) .disp(data, v), character(1L))
   layer_keys  <- if (length(layer_vars) > 0L) paste0("lay_", seq_along(layer_vars)) else character(0)
 
