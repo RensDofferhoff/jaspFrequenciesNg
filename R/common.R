@@ -1,34 +1,16 @@
 # Shared helpers for all 11 analyses in `jaspFrequenciesNg` (Classical + Bayesian).
 
-.norm_ci <- function(v) {
-  v <- suppressWarnings(as.numeric(v)[1L])
-  if (is.finite(v) && v > 1.0 && v <= 100.0) v / 100.0 else v
-}
-
 .vovk_sellke_mpr <- function(p) {
   jaspBayesNg::jb_vovk_sellke_mpr(p)
 }
 
-.make_fn <- function(texts) {
-  if (is.null(texts) || length(texts) == 0L) return(NULL)
-  texts <- as.character(unlist(texts, use.names = FALSE))
-  texts <- texts[nzchar(texts)]
-  if (length(texts) == 0L) return(NULL)
-  lapply(seq_along(texts), function(i) jaspNg::jasp_footnote(paste0("fn", i), texts[i]))
-}
-
-.unwrap_val <- function(x) {
-  if (is.list(x) && !is.null(names(x)) && "value" %in% names(x)) x$value else x
-}
-
 .disp <- function(data, col) {
-  tryCatch(data$display_name(col), error = function(e) as.character(col)[1L])
-}
-
-.clean_id <- function(s) {
-  out <- gsub("[^A-Za-z0-9_\\-]+", "_", as.character(s)[1L])
-  out <- gsub("^_+|_+$", "", out)
-  if (!nzchar(out)) "item" else out
+  out <- tryCatch(data$display_name(col), error = function(e) as.character(col)[1L])
+  if (is.character(out) && length(out) == 1L && startsWith(out, "jasp_enc_hex_")) {
+    dec <- jaspNg::decode_jasp_token(out)
+    if (!is.null(dec) && nzchar(dec)) return(dec)
+  }
+  out
 }
 
 .bt <- function(x) {
@@ -48,10 +30,7 @@
 }
 
 .bf_col_label <- function(bf_type = "BF10", alternative = "twoSided") {
-  hyp <- if (identical(alternative, "greater")) "greater"
-         else if (identical(alternative, "less")) "less"
-         else "two-sided"
-  jaspGraphsNg::jg_bf_symbol(bf_type = bf_type, hypothesis = hyp)
+  jaspBayesNg::jb_bf_header(bf_type = bf_type, alternative = alternative)
 }
 
 .norm_seed <- function(set_seed, seed) {
@@ -60,50 +39,8 @@
   if (is.finite(s)) s else NULL
 }
 
-.parse_model_terms <- function(raw, default_factors = character(0), include_interactions = TRUE) {
-  val <- .unwrap_val(raw)
-  out <- list()
-  if (is.list(val) && length(val) > 0L) {
-    for (item in val) {
-      if (is.list(item) && !is.null(names(item)) && "components" %in% names(item)) {
-        comps <- as.character(unlist(item$components, use.names = FALSE))
-        comps <- comps[nzchar(comps)]
-        if (length(comps) > 0L) {
-          out[[length(out) + 1L]] <- list(
-            components = comps,
-            is_nuisance = isTRUE(item$isNuisance)
-          )
-        }
-      } else {
-        comps <- as.character(unlist(.unwrap_val(item), use.names = FALSE))
-        comps <- comps[nzchar(comps)]
-        if (length(comps) > 0L) {
-          out[[length(out) + 1L]] <- list(components = comps, is_nuisance = FALSE)
-        }
-      }
-    }
-  } else if (is.character(val) && length(val) > 0L) {
-    for (nm in val[nzchar(val)]) {
-      out[[length(out) + 1L]] <- list(components = nm, is_nuisance = FALSE)
-    }
-  }
-  if (length(out) > 0L) return(out)
-
-  facs <- default_factors[nzchar(default_factors)]
-  if (length(facs) > 0L) {
-    max_ord <- if (isTRUE(include_interactions)) length(facs) else 1L
-    for (k in seq_len(max_ord)) {
-      cm <- utils::combn(facs, k, simplify = FALSE)
-      for (cvec in cm) {
-        out[[length(out) + 1L]] <- list(components = cvec, is_nuisance = FALSE)
-      }
-    }
-  }
-  out
-}
-
 .parse_layers <- function(raw) {
-  val <- .unwrap_val(raw)
+  val <- jaspNg::jasp_unwrap_qml(raw)
   out <- list()
   if (is.null(val) || length(val) == 0L) return(out)
   if (is.character(val)) {
@@ -117,17 +54,17 @@
   }
   if (is.list(val)) {
     for (i in seq_along(val)) {
-      el <- val[[i]]
+      el <- jaspNg::jasp_unwrap_qml(val[[i]])
       if (is.list(el) && "variables" %in% names(el)) {
-        vars <- as.character(unlist(.unwrap_val(el$variables), use.names = FALSE))
-        vars <- vars[nzchar(vars)]
-        nm <- as.character(el$name %||% paste0("Layer ", i))[1L]
+        vars <- as.character(unlist(jaspNg::jasp_unwrap_qml_recursive(el$variables), use.names = FALSE))
+        vars <- vars[!is.na(vars) & nzchar(vars)]
+        nm <- as.character(jaspNg::jasp_unwrap_scalar(el$name) %||% paste0("Layer ", i))[1L]
         if (length(vars) > 0L) {
           out[[length(out) + 1L]] <- list(name = nm, variables = vars)
         }
       } else {
-        vars <- as.character(unlist(.unwrap_val(el), use.names = FALSE))
-        vars <- vars[nzchar(vars)]
+        vars <- as.character(unlist(jaspNg::jasp_unwrap_qml_recursive(el), use.names = FALSE))
+        vars <- vars[!is.na(vars) & nzchar(vars)]
         if (length(vars) > 0L) {
           out[[length(out) + 1L]] <- list(name = paste0("Layer ", i), variables = vars)
         }
@@ -138,18 +75,19 @@
 }
 
 .parse_table_widget <- function(raw) {
-  val <- .unwrap_val(raw)
+  val <- jaspNg::jasp_unwrap_qml(raw)
   if (is.null(val) || length(val) == 0L) return(list())
   if (is.list(val) && !is.null(names(val)) && all(c("levels", "values") %in% names(val))) {
     val <- list(val)
   }
   out <- list()
   for (item in val) {
+    item <- jaspNg::jasp_unwrap_qml(item)
     if (!is.list(item)) next
     lvls <- as.character(unlist(item$levels, use.names = FALSE))
     vals_raw <- item$values
     vals_list <- if (is.list(vals_raw)) unlist(vals_raw, recursive = TRUE, use.names = FALSE) else vals_raw
-    nm <- as.character(unlist(item$name %||% "data 1", use.names = FALSE))[1L]
+    nm <- as.character(jaspNg::jasp_unwrap_scalar(item$name) %||% "data 1")[1L]
     out[[length(out) + 1L]] <- list(
       name   = nm,
       levels = lvls,
@@ -160,14 +98,14 @@
 }
 
 .parse_models_tab <- function(raw) {
-  val <- .unwrap_val(raw)
+  val <- jaspNg::jasp_unwrap_qml(raw)
   out <- list()
   if (is.null(val) || length(val) == 0L) return(out)
   for (i in seq_along(val)) {
-    item <- val[[i]]
+    item <- jaspNg::jasp_unwrap_qml(val[[i]])
     if (!is.list(item)) next
-    mn <- as.character(unlist(item$modelName %||% paste0("Model ", i), use.names = FALSE))[1L]
-    sx <- as.character(unlist(item$syntax %||% "", use.names = FALSE))[1L]
+    mn <- as.character(jaspNg::jasp_unwrap_scalar(item$modelName) %||% paste0("Model ", i))[1L]
+    sx <- as.character(jaspNg::jasp_unwrap_scalar(item$syntax) %||% "")[1L]
     out[[length(out) + 1L]] <- list(
       modelName = mn,
       syntax    = trimws(if (is.na(sx)) "" else sx)

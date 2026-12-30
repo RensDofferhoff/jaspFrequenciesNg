@@ -8,11 +8,11 @@ MultinomialTestOptions <- jaspNg::jasp_options(
   test_values_custom         = jaspNg::opt_list(default = list()),
   descriptives_table         = jaspNg::opt_bool(default = FALSE),
   descriptives_table_ci      = jaspNg::opt_bool(default = FALSE),
-  descriptives_table_ci_level = jaspNg::opt_number(default = 0.95, min = 0.001, max = 99.99),
+  descriptives_table_ci_level = jaspNg::opt_ci(default = 0.95),
   vovk_sellke                = jaspNg::opt_bool(default = FALSE),
   descriptives_type          = jaspNg::opt_enum(c("counts", "proportions"), default = "counts"),
   descriptives_plot          = jaspNg::opt_bool(default = FALSE),
-  descriptives_plot_ci_level = jaspNg::opt_number(default = 0.95, min = 0.001, max = 99.99),
+  descriptives_plot_ci_level = jaspNg::opt_ci(default = 0.95),
   plot_width                 = jaspNg::opt_int(default = 480L, min = 50L, max = 4000L),
   plot_height                = jaspNg::opt_int(default = 320L, min = 50L, max = 4000L)
 )
@@ -26,10 +26,10 @@ MultinomialTestBayesianOptions <- jaspNg::jasp_options(
   bayes_factor_type          = jaspNg::opt_enum(c("BF10", "BF01", "LogBF10"), default = "BF10"),
   descriptives_table         = jaspNg::opt_bool(default = FALSE),
   descriptives_table_ci      = jaspNg::opt_bool(default = FALSE),
-  descriptives_table_ci_level = jaspNg::opt_number(default = 0.95, min = 0.001, max = 99.99),
+  descriptives_table_ci_level = jaspNg::opt_ci(default = 0.95),
   descriptives_type          = jaspNg::opt_enum(c("counts", "proportions"), default = "counts"),
   descriptives_plot          = jaspNg::opt_bool(default = FALSE),
-  descriptives_plot_ci_level = jaspNg::opt_number(default = 0.95, min = 0.001, max = 99.99),
+  descriptives_plot_ci_level = jaspNg::opt_ci(default = 0.95),
   prior_counts               = jaspNg::opt_list(default = list()),
   plot_width                 = jaspNg::opt_int(default = 480L, min = 50L, max = 4000L),
   plot_height                = jaspNg::opt_int(default = 320L, min = 50L, max = 4000L)
@@ -241,7 +241,7 @@ MultinomialTestBayesianOptions <- jaspNg::jasp_options(
   ci_res <- NULL
   fn_texts <- character(0)
   if (isTRUE(opts$descriptives_table_ci)) {
-    ci_lvl <- .norm_ci(opts$descriptives_table_ci_level)
+    ci_lvl <- opts$descriptives_table_ci_level
     ci_res <- .multinom_ci_step(prep$counts, ci_lvl, opts$descriptives_type)
     ci_kind <- if (is_bayes) "Credible" else "Confidence"
     ov <- sprintf("%g%% %s Interval", 100 * ci_lvl, ci_kind)
@@ -268,7 +268,7 @@ MultinomialTestBayesianOptions <- jaspNg::jasp_options(
     rows[[r]] <- row_obj
   }
 
-  report$table("descriptives", "Descriptives", cols, rows, footnotes = .make_fn(fn_texts))
+  report$table("descriptives", "Descriptives", cols, rows, footnotes = fn_texts)
 }
 
 .build_multinom_desc_plot <- function(report, prep, opts) {
@@ -276,7 +276,7 @@ MultinomialTestBayesianOptions <- jaspNg::jasp_options(
   is_cnt <- identical(opts$descriptives_type, "counts")
   obs_vals <- if (is_cnt) as.numeric(prep$counts) else as.numeric(prep$counts) / prep$total
   y_lbl <- if (is_cnt) "Observed Counts" else "Observed Proportions"
-  ci_lvl <- .norm_ci(opts$descriptives_plot_ci_level)
+  ci_lvl <- opts$descriptives_plot_ci_level
   ci_res <- .multinom_ci_step(prep$counts, ci_lvl, opts$descriptives_type)
 
   spec <- .plot_category_bars(
@@ -335,7 +335,7 @@ MultinomialTest <- jaspNg::jasp_analysis(
     if (!is.null(r$warn) && nzchar(r$warn)) fn_texts <- c(fn_texts, r$warn)
   }
 
-  report$table("multinomial", "Multinomial Test", cols, rows, footnotes = .make_fn(unique(fn_texts)))
+  report$table("multinomial", "Multinomial Test", cols, rows, footnotes = unique(fn_texts))
 
   exp_list <- lapply(res, `[[`, "expected")
   .build_multinom_desc_table(report, prep, exp_list, opts, is_bayes = FALSE)

@@ -3,10 +3,10 @@
 RegressionLogLinearOptions <- jaspNg::jasp_options(
   count                             = jaspNg::opt_var(default = ""),
   factors                           = jaspNg::opt_vars(default = character(0)),
-  model_terms                       = jaspNg::opt_list(default = list()),
+  model_terms                       = jaspNg::opt_terms(default = list(), include_nuisance = TRUE),
   regression_coefficients_estimates = jaspNg::opt_bool(default = FALSE),
   regression_coefficients_ci        = jaspNg::opt_bool(default = FALSE),
-  regression_coefficients_ci_level  = jaspNg::opt_number(default = 0.95, min = 0.001, max = 99.99),
+  regression_coefficients_ci_level  = jaspNg::opt_ci(default = 0.95),
   vovk_sellke                       = jaspNg::opt_bool(default = FALSE),
   plot_width                        = jaspNg::opt_int(default = 480L, min = 50L, max = 4000L),
   plot_height                       = jaspNg::opt_int(default = 320L, min = 50L, max = 4000L)
@@ -20,14 +20,14 @@ RegressionLogLinearBayesianOptions <- jaspNg::jasp_options(
   prior_scale                            = jaspNg::opt_number(default = 0.0),
   model_cut_off_best_displayed           = jaspNg::opt_int(default = 2L, min = 2L, max = 10000L),
   model_cut_off_posterior_probability    = jaspNg::opt_number(default = 0.1, min = 0.0, max = 0.5),
-  model_terms                            = jaspNg::opt_list(default = list()),
+  model_terms                            = jaspNg::opt_terms(default = list(), include_nuisance = TRUE),
   regression_coefficients_estimates      = jaspNg::opt_bool(default = FALSE),
   regression_coefficients_ci             = jaspNg::opt_bool(default = FALSE),
-  regression_coefficients_ci_level       = jaspNg::opt_number(default = 0.95, min = 0.001, max = 99.99),
+  regression_coefficients_ci_level       = jaspNg::opt_ci(default = 0.95),
   regression_coefficients_submodel       = jaspNg::opt_bool(default = FALSE),
   regression_coefficients_submodel_no    = jaspNg::opt_int(default = 1L, min = 1L, max = 10000L),
   regression_coefficients_submodel_ci    = jaspNg::opt_bool(default = FALSE),
-  regression_coefficients_submodel_ci_level = jaspNg::opt_number(default = 0.95, min = 0.001, max = 99.99),
+  regression_coefficients_submodel_ci_level = jaspNg::opt_ci(default = 0.95),
   sampling_method                        = jaspNg::opt_enum(c("auto", "manual"), default = "auto"),
   sampling_method_manual_samples         = jaspNg::opt_int(default = 10000L, min = 100L, max = 1000000L),
   set_seed                               = jaspNg::opt_bool(default = FALSE),
@@ -73,7 +73,12 @@ RegressionLogLinearBayesianOptions <- jaspNg::jasp_options(
     }
   }
 
-  terms_parsed <- .parse_model_terms(opts$model_terms, default_factors = facs, include_interactions = TRUE)
+  terms_parsed <- jaspNg::jasp_parse_model_terms(
+    opts$model_terms,
+    default_factors      = facs,
+    include_interactions = TRUE,
+    include_nuisance     = TRUE
+  )
   if (length(terms_parsed) == 0L) {
     jaspNg::jasp_validation_error("At least one model term is required.")
   }
@@ -113,11 +118,7 @@ RegressionLogLinearBayesianOptions <- jaspNg::jasp_options(
 }
 
 .loglin_decode_term <- function(term_str, disp_map, sep = "\u2009\u273b\u2009") {
-  parts <- trimws(strsplit(as.character(term_str), ":", fixed = TRUE)[[1L]])
-  lbls <- vapply(parts, function(p) {
-    if (p %in% names(disp_map)) disp_map[[p]] else p
-  }, character(1L))
-  paste(lbls, collapse = sep)
+  jaspNg::jasp_format_term(term_str, data = disp_map, sep = sep)
 }
 
 .loglin_decode_formula <- function(fstr, disp_map) {
@@ -269,7 +270,7 @@ RegressionLogLinear <- jaspNg::jasp_analysis(
     anv_rows[[i]] <- rr
   }
   fn_vs <- if (isTRUE(opts$vovk_sellke)) {
-    .make_fn("* Vovk-Sellke Maximum p-Ratio: 1/(-e p log(p)) for p <= 0.37 (Sellke, Bayarri, & Berger, 2001).")
+    "* Vovk-Sellke Maximum p-Ratio: 1/(-e p log(p)) for p <= 0.37 (Sellke, Bayarri, & Berger, 2001)."
   } else NULL
   report$table("anova", "ANOVA", anv_cols, anv_rows, footnotes = fn_vs)
 
@@ -289,7 +290,7 @@ RegressionLogLinear <- jaspNg::jasp_analysis(
     }
 
     cm <- fit_res$coefs
-    ci_lvl <- .norm_ci(opts$regression_coefficients_ci_level)
+    ci_lvl <- opts$regression_coefficients_ci_level
     alpha <- (1 - ci_lvl) / 2
     est <- as.numeric(cm[, "Estimate"])
     se  <- as.numeric(cm[, "Std. Error"])
@@ -399,7 +400,7 @@ RegressionLogLinearBayesian <- jaspNg::jasp_analysis(
   })
   report$table(
     "model_comparison", "Model Comparison", mc_cols, mc_rows,
-    footnotes = .make_fn(sprintf("Total number of models visited = %d", n_visited))
+    footnotes = sprintf("Total number of models visited = %d", n_visited)
   )
 
   # Lookup table for conting coefficient indexing (original factor levels numbered 1..L; contr.sum drops last level)
@@ -418,7 +419,7 @@ RegressionLogLinearBayesian <- jaspNg::jasp_analysis(
   }
 
   if (isTRUE(opts$regression_coefficients_estimates)) {
-    ci_lvl <- .norm_ci(opts$regression_coefficients_ci_level)
+    ci_lvl <- opts$regression_coefficients_ci_level
     sm <- .bloglin_summary_step(bcct_res, opts$model_cut_off_posterior_probability, ci_lvl)
     est_df <- sm$int_stats
     s_cols <- list(
@@ -453,7 +454,7 @@ RegressionLogLinearBayesian <- jaspNg::jasp_analysis(
     if (sub_no < 1L || sub_no > n_visited) {
       jaspNg::jasp_validation_error("Submodel specified is not within possible submodels.")
     }
-    sub_ci <- .norm_ci(opts$regression_coefficients_submodel_ci_level)
+    sub_ci <- opts$regression_coefficients_submodel_ci_level
     sub_sm <- .bloglin_submodel_step(bcct_res, sub_no, sub_ci)
     sub_cols <- list(
       jaspNg::jasp_col("name", "", "string"),
@@ -478,10 +479,10 @@ RegressionLogLinearBayesian <- jaspNg::jasp_analysis(
       rr
     })
     sub_fml_str <- .loglin_decode_formula(as.character(sub_sm$formula)[1L], prep$disp_map)
-    sub_fns <- .make_fn(c(
+    sub_fns <- c(
       paste("Model formula:", sub_fml_str),
       sprintf("Posterior model probability = %.3f", as.numeric(sub_sm$post_prob))
-    ))
+    )
     report$table(
       "submodel_summary",
       sprintf("Posterior Summary Statistics For Submodel %d", sub_no),

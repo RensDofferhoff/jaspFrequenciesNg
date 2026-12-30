@@ -6,10 +6,10 @@ BinomialTestOptions <- jaspNg::jasp_options(
   test_value                 = jaspNg::opt_any(default = "0.5"),
   alternative                = jaspNg::opt_enum(c("twoSided", "greater", "less"), default = "twoSided"),
   ci                         = jaspNg::opt_bool(default = FALSE),
-  ci_level                   = jaspNg::opt_number(default = 0.95, min = 0.001, max = 99.99),
+  ci_level                   = jaspNg::opt_ci(default = 0.95),
   vovk_sellke                = jaspNg::opt_bool(default = FALSE),
   descriptives_plot          = jaspNg::opt_bool(default = FALSE),
-  descriptives_plot_ci_level = jaspNg::opt_number(default = 0.95, min = 0.001, max = 99.99),
+  descriptives_plot_ci_level = jaspNg::opt_ci(default = 0.95),
   plot_width                 = jaspNg::opt_int(default = 480L, min = 50L, max = 4000L),
   plot_height                = jaspNg::opt_int(default = 320L, min = 50L, max = 4000L)
 )
@@ -26,7 +26,7 @@ BinomialTestBayesianOptions <- jaspNg::jasp_options(
   prior_posterior_plot_additional_info  = jaspNg::opt_bool(default = TRUE),
   bf_sequential_plot                    = jaspNg::opt_bool(default = FALSE),
   descriptives_plot                     = jaspNg::opt_bool(default = FALSE),
-  descriptives_plot_ci_level            = jaspNg::opt_number(default = 0.95, min = 0.001, max = 99.99),
+  descriptives_plot_ci_level            = jaspNg::opt_ci(default = 0.95),
   plot_width                            = jaspNg::opt_int(default = 480L, min = 50L, max = 4000L),
   plot_height                           = jaspNg::opt_int(default = 320L, min = 50L, max = 4000L)
 )
@@ -192,8 +192,8 @@ BinomialTest <- jaspNg::jasp_analysis(
   .validate_binom_inputs(test_val, opts$alternative)
 
   alt_r <- switch(opts$alternative, greater = "greater", less = "less", "two.sided")
-  ci_lvl <- .norm_ci(opts$ci_level)
-  plot_ci_lvl <- .norm_ci(opts$descriptives_plot_ci_level)
+  ci_lvl <- opts$ci_level
+  plot_ci_lvl <- opts$descriptives_plot_ci_level
 
   cnt_var <- opts$counts %||% ""
   if (!is.character(cnt_var) || length(cnt_var) == 0L) cnt_var <- ""
@@ -292,7 +292,7 @@ BinomialTest <- jaspNg::jasp_analysis(
     }
     if (isTRUE(opts$descriptives_plot)) {
       plot_payloads[[length(plot_payloads) + 1L]] <- list(
-        id = paste0("plots/descriptives_", i, "_", .clean_id(v_disp)),
+        id = jaspNg::jasp_safe_slug_id("plots/descriptives", v_disp, idx = i),
         title = sprintf("Descriptives Plot \u2014 %s", v_disp),
         var_disp = v_disp,
         lvls = lvls,
@@ -316,7 +316,7 @@ BinomialTest <- jaspNg::jasp_analysis(
   }
   fn_texts <- c(fn_texts, hyp_fn)
 
-  report$table("binomial", "Binomial Test", cols, rows, footnotes = .make_fn(fn_texts))
+  report$table("binomial", "Binomial Test", cols, rows, footnotes = fn_texts)
 
   if (isTRUE(opts$descriptives_plot) && length(plot_payloads) > 0L) {
     for (pl in plot_payloads) {
@@ -360,7 +360,7 @@ BinomialTestBayesian <- jaspNg::jasp_analysis(
   hyp_jg  <- if (identical(opts$alternative, "greater")) "greater"
              else if (identical(opts$alternative, "less")) "less"
              else "two-sided"
-  plot_ci_lvl <- .norm_ci(opts$descriptives_plot_ci_level)
+  plot_ci_lvl <- opts$descriptives_plot_ci_level
 
   cnt_var <- opts$counts %||% ""
   if (!is.character(cnt_var) || length(cnt_var) == 0L) cnt_var <- ""
@@ -454,7 +454,7 @@ BinomialTestBayesian <- jaspNg::jasp_analysis(
     }
     if (isTRUE(opts$descriptives_plot)) {
       desc_payloads[[length(desc_payloads) + 1L]] <- list(
-        id = paste0("plots/descriptives_", i, "_", .clean_id(v_disp)),
+        id = jaspNg::jasp_safe_slug_id("plots/descriptives", v_disp, idx = i),
         title = sprintf("Descriptives Plot \u2014 %s", v_disp),
         var_disp = v_disp, lvls = lvls, props = p_props, lo = p_lo, hi = p_hi
       )
@@ -471,12 +471,12 @@ BinomialTestBayesian <- jaspNg::jasp_analysis(
   fn_txt <- sprintf("%s The shape of the prior distribution under the alternative hypothesis is specified by Beta(%s, %s).",
                     hyp_fn, pa_str, pb_str)
 
-  report$table("binomial", "Bayesian Binomial Test", cols, rows, footnotes = .make_fn(fn_txt))
+  report$table("binomial", "Bayesian Binomial Test", cols, rows, footnotes = fn_txt)
 
   if (isTRUE(opts$prior_posterior_plot) || isTRUE(opts$bf_sequential_plot)) {
     for (idx in seq_along(level_infos)) {
       inf <- level_infos[[idx]]
-      tag <- paste0(idx, "_", .clean_id(inf$v_disp), "_", .clean_id(inf$lv))
+      tag <- jaspNg::jasp_safe_slug_id(as.character(idx), paste0(inf$v_disp, "_", inf$lv))
       lbl <- sprintf("%s - %s", inf$v_disp, inf$lv)
 
       if (isTRUE(opts$prior_posterior_plot) && is.finite(inf$bf10)) {

@@ -11,7 +11,7 @@ InformedMultinomialTestBayesianOptions <- jaspNg::jasp_options(
   descriptives_plot                 = jaspNg::opt_bool(default = FALSE),
   descriptives_display              = jaspNg::opt_enum(c("counts", "proportions"), default = "counts"),
   posterior_plot                    = jaspNg::opt_bool(default = FALSE),
-  posterior_plot_ci_coverage        = jaspNg::opt_number(default = 0.95, min = 0.001, max = 99.99),
+  posterior_plot_ci_coverage        = jaspNg::opt_ci(default = 0.95),
   sequential_analysis_plot          = jaspNg::opt_bool(default = FALSE),
   sequential_analysis_plot_type     = jaspNg::opt_enum(c("bayesFactor", "posteriorProbability"), default = "bayesFactor"),
   prior_counts                      = jaspNg::opt_list(default = list()),
@@ -42,7 +42,7 @@ InformedBinomialTestBayesianOptions <- jaspNg::jasp_options(
   descriptives_plot                 = jaspNg::opt_bool(default = FALSE),
   descriptives_display              = jaspNg::opt_enum(c("counts", "proportions"), default = "counts"),
   posterior_plot                    = jaspNg::opt_bool(default = FALSE),
-  posterior_plot_ci_coverage        = jaspNg::opt_number(default = 0.95, min = 0.001, max = 99.99),
+  posterior_plot_ci_coverage        = jaspNg::opt_ci(default = 0.95),
   sequential_analysis_plot          = jaspNg::opt_bool(default = FALSE),
   sequential_analysis_plot_type     = jaspNg::opt_enum(c("bayesFactor", "posteriorProbability"), default = "bayesFactor"),
   prior_counts                      = jaspNg::opt_list(default = list()),
@@ -339,7 +339,7 @@ InformedBinomialTestBayesianOptions <- jaspNg::jasp_options(
   logmls  <- vapply(rows_list, `[[`, numeric(1L), "marglik")
   priors  <- vapply(rows_list, `[[`, numeric(1L), "prior_w")
   priors  <- priors / sum(priors)
-  post_p  <- as.numeric(bridgesampling::post_prob(logmls, prior_prob = priors))
+  post_p  <- jaspBayesNg::jb_compute_php_from_log_bfs(logmls, prior_weights = priors)
 
   cmp_mod <- .inf_select_bf_comparison(opts, mod_nms)
   ref_logml <- logmls[match(cmp_mod, mod_nms)]
@@ -384,7 +384,7 @@ InformedBinomialTestBayesianOptions <- jaspNg::jasp_options(
   report$table(
     "summary",
     sprintf("Bayesian evaluation of %s order constraints", type_lbl),
-    cols, rows, footnotes = .make_fn(fns)
+    cols, rows, footnotes = fns
   )
 }
 
@@ -427,7 +427,7 @@ InformedBinomialTestBayesianOptions <- jaspNg::jasp_options(
         height     = opts$plot_height
       )
       report$plot(
-        paste0("plots/sequential_", .clean_id(hyp)),
+        jaspNg::jasp_safe_slug_id("plots/sequential", hyp),
         sprintf("Sequential Analysis \u2014 %s vs. %s", hyp, cmp_mod),
         spec_sq, width = opts$plot_width, height = opts$plot_height
       )
@@ -443,15 +443,20 @@ InformedBinomialTestBayesianOptions <- jaspNg::jasp_options(
       sub <- seq_df[seq_df$step == st, , drop = FALSE]
       ll <- sub$marglik[match(mods, sub$model)]
       if (any(!is.finite(ll))) next
-      pp <- as.numeric(bridgesampling::post_prob(ll, prior_prob = priors))
+      pp <- jaspBayesNg::jb_compute_php_from_log_bfs(ll, prior_weights = priors)
       all_steps <- c(all_steps, rep(st, length(mods)))
       all_probs <- c(all_probs, pp)
       all_mods  <- c(all_mods, mods)
     }
-    spec_sp <- .plot_sequential_probs(
-      step = all_steps, prob = all_probs, model = all_mods,
-      x_title = "Observation", y_title = "Posterior probability", legend_title = "Model",
-      width = opts$plot_width, height = opts$plot_height
+    spec_sp <- jaspBayesNg::jb_plot_ab_sequential(
+      steps        = all_steps,
+      prob_matrix  = all_probs,
+      model_names  = all_mods,
+      width        = opts$plot_width,
+      height       = opts$plot_height,
+      x_label      = "Observation",
+      y_label      = "Posterior probability",
+      legend_title = "Model"
     )
     report$plot("plots/sequential_probs", "Sequential Analysis", spec_sp,
                 width = opts$plot_width, height = opts$plot_height)
@@ -575,7 +580,7 @@ InformedMultinomialTestBayesian <- jaspNg::jasp_analysis(
   }
 
   if (isTRUE(opts$posterior_plot)) {
-    ci_cov <- .norm_ci(opts$posterior_plot_ci_coverage)
+    ci_cov <- opts$posterior_plot_ci_coverage
     m0_copy <- m0
     m0_copy$cred_level <- ci_cov
     est_df <- summary(m0_copy)[["estimates"]]
@@ -766,7 +771,7 @@ InformedBinomialTestBayesian <- jaspNg::jasp_analysis(
   }
 
   if (isTRUE(opts$posterior_plot)) {
-    ci_cov <- .norm_ci(opts$posterior_plot_ci_coverage)
+    ci_cov <- opts$posterior_plot_ci_coverage
     fail_v <- size_v - succ_v
     est_p  <- (a_vec + succ_v) / (a_vec + succ_v + b_vec + fail_v)
     lo_p   <- stats::qbeta((1 - ci_cov) / 2, shape1 = a_vec + succ_v, shape2 = b_vec + fail_v)

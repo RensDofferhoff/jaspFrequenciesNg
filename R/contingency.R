@@ -13,7 +13,7 @@ ContingencyTablesOptions <- jaspNg::jasp_options(
   vovk_sellke                         = jaspNg::opt_bool(default = FALSE),
   odds_ratio                          = jaspNg::opt_bool(default = FALSE),
   odds_ratio_as_log_odds              = jaspNg::opt_bool(default = TRUE),
-  odds_ratio_ci_level                 = jaspNg::opt_number(default = 0.95, min = 0.001, max = 99.99),
+  odds_ratio_ci_level                 = jaspNg::opt_ci(default = 0.95),
   odds_ratio_alternative              = jaspNg::opt_enum(c("twoSided", "greater", "less"), default = "twoSided"),
   contingency_coefficient             = jaspNg::opt_bool(default = FALSE),
   phi_and_cramers_v                   = jaspNg::opt_bool(default = FALSE),
@@ -56,9 +56,9 @@ ContingencyTablesBayesianOptions <- jaspNg::jasp_options(
     default = "independentMultinomialRowsFixed"
   ),
   odds_ratio                              = jaspNg::opt_bool(default = FALSE),
-  odds_ratio_ci_level                     = jaspNg::opt_number(default = 0.95, min = 0.001, max = 99.99),
+  odds_ratio_ci_level                     = jaspNg::opt_ci(default = 0.95),
   cramers_v                               = jaspNg::opt_bool(default = FALSE),
-  cramers_v_ci_level                      = jaspNg::opt_number(default = 0.95, min = 0.001, max = 99.99),
+  cramers_v_ci_level                      = jaspNg::opt_ci(default = 0.95),
   alternative                             = jaspNg::opt_enum(c("twoSided", "greater", "less"), default = "twoSided"),
   posterior_odds_ratio_plot               = jaspNg::opt_bool(default = FALSE),
   posterior_odds_ratio_plot_additional_info = jaspNg::opt_bool(default = TRUE),
@@ -310,7 +310,7 @@ ContingencyTablesBayesianOptions <- jaspNg::jasp_options(
     }
   }
 
-  fn <- if (length(active_metrics) == 1L) .make_fn(paste0("Each cell displays: ", metric_lbl[[active_metrics[1L]]])) else NULL
+  fn <- if (length(active_metrics) == 1L) paste0("Each cell displays: ", metric_lbl[[active_metrics[1L]]]) else NULL
   report$table(tbl_id, sprintf("Contingency Tables (%s \u00d7 %s)", row_disp, col_disp), cols, rows, footnotes = fn)
 }
 
@@ -541,7 +541,7 @@ ContingencyTables <- jaspNg::jasp_analysis(
       pair_idx <- pair_idx + 1L
       r_disp <- .disp(data, rv)
       c_disp <- .disp(data, cv)
-      tag <- paste0(pair_idx, "_", .clean_id(r_disp), "_", .clean_id(c_disp))
+      tag <- jaspNg::jasp_safe_slug_id(as.character(pair_idx), paste0(r_disp, "_", c_disp))
 
       pair_cols <- unique(c(rv, cv, layer_vars, if (nzchar(cnt_var)) cnt_var))
       ok <- rep(TRUE, nrow(sub))
@@ -671,12 +671,12 @@ ContingencyTables <- jaspNg::jasp_analysis(
           cs_fns <- c(cs_fns, "McNemar's \u03a7\u00b2 could not be calculated.")
         }
         report$table(paste0("chisq_", tag), sprintf("Chi-Squared Tests (%s \u00d7 %s)", r_disp, c_disp),
-                     cs_cols, cs_rows, footnotes = .make_fn(cs_fns))
+                     cs_cols, cs_rows, footnotes = cs_fns)
       }
 
       # 3. Odds Ratio / Log Odds Ratio
       if (isTRUE(opts$odds_ratio)) {
-        or_ci_lvl <- .norm_ci(opts$odds_ratio_ci_level)
+        or_ci_lvl <- opts$odds_ratio_ci_level
         as_log <- isTRUE(opts$odds_ratio_as_log_odds)
         or_title <- if (as_log) "Log Odds Ratio" else "Odds Ratio"
         ov <- sprintf("%g%% Confidence Intervals", 100 * or_ci_lvl)
@@ -731,7 +731,7 @@ ContingencyTables <- jaspNg::jasp_analysis(
             ))
           }
           report$table(paste0("odds_", tag), sprintf("%s (%s \u00d7 %s)", or_title, r_disp, c_disp),
-                       or_cols, or_rows, footnotes = .make_fn(or_fns))
+                       or_cols, or_rows, footnotes = or_fns)
         }
       }
 
@@ -994,7 +994,7 @@ ContingencyTablesBayesian <- jaspNg::jasp_analysis(
       pair_idx <- pair_idx + 1L
       r_disp <- .disp(data, rv)
       c_disp <- .disp(data, cv)
-      tag <- paste0(pair_idx, "_", .clean_id(r_disp), "_", .clean_id(c_disp))
+      tag <- jaspNg::jasp_safe_slug_id(as.character(pair_idx), paste0(r_disp, "_", c_disp))
 
       pair_cols <- unique(c(rv, cv, layer_vars, if (nzchar(cnt_var)) cnt_var))
       ok <- rep(TRUE, nrow(sub))
@@ -1106,11 +1106,11 @@ ContingencyTablesBayesian <- jaspNg::jasp_analysis(
         ))
       }
       report$table(paste0("bf_", tag), sprintf("Bayesian Contingency Tables Tests (%s \u00d7 %s)", r_disp, c_disp),
-                   bf_cols, bf_rows, footnotes = .make_fn(bf_fns))
+                   bf_cols, bf_rows, footnotes = bf_fns)
 
       # 3. Log Odds Ratio table + plot (2x2 only)
       if (isTRUE(opts$odds_ratio) || isTRUE(opts$posterior_odds_ratio_plot)) {
-        or_ci_lvl <- .norm_ci(opts$odds_ratio_ci_level)
+        or_ci_lvl <- opts$odds_ratio_ci_level
         ov <- sprintf("%g%% Credible Interval", 100 * or_ci_lvl)
         or_cols <- add_layer_cols(list(
           jaspNg::jasp_col("value", "Log Odds Ratio", "number"),
@@ -1181,7 +1181,7 @@ ContingencyTablesBayesian <- jaspNg::jasp_analysis(
 
       # 4. Cramer's V table + plot
       if ((isTRUE(opts$cramers_v) || isTRUE(opts$cramers_v_plot)) && !identical(opts$sampling_model, "hypergeometric")) {
-        cv_ci_lvl <- .norm_ci(opts$cramers_v_ci_level)
+        cv_ci_lvl <- opts$cramers_v_ci_level
         ov <- sprintf("%g%% Credible Interval", 100 * cv_ci_lvl)
         cv_cols <- add_layer_cols(list(
           jaspNg::jasp_col("value", "Cramer's V", "number"),

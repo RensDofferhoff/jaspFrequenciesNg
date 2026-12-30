@@ -881,3 +881,43 @@ test_that("Layer 5: Deterministic one-sided 2x2 Bayesian contingency table BFs (
   )
   expect_gt(r_fl_lt$table("bf_1_R_C")$rows[[1L]]$value, r_fl_gt$table("bf_1_R_C")$rows[[1L]]$value)
 })
+
+test_that("Consolidation: opt_ci percent inputs, jaspBayesNg A/B workflow & VL6 specs, opt_terms", {
+  # 1. opt_ci accepts 0.90, 90, "90%" identically
+  df_bin <- data.frame(x = factor(c(rep("A", 14L), rep("B", 6L))))
+  r_b1 <- jaspNg::jasp_test_run(
+    jaspFrequenciesNg::BinomialTest, df_bin,
+    list(variables = "x", ci = TRUE, ciLevel = 0.90)
+  )
+  r_b2 <- jaspNg::jasp_test_run(
+    jaspFrequenciesNg::BinomialTest, df_bin,
+    list(variables = "x", ci = TRUE, ciLevel = "90%")
+  )
+  r_b3 <- jaspNg::jasp_test_run(
+    jaspFrequenciesNg::BinomialTest, df_bin,
+    list(variables = "x", ci = TRUE, ciLevel = 90)
+  )
+  expect_equal(r_b2$table("binomial")$rows[[1L]]$lower_ci, r_b1$table("binomial")$rows[[1L]]$lower_ci, tolerance = 1e-12)
+  expect_equal(r_b3$table("binomial")$rows[[1L]]$upper_ci, r_b1$table("binomial")$rows[[1L]]$upper_ci, tolerance = 1e-12)
+
+  # 2. ABTestBayesian via jaspBayesNg::jb_ab_* & jb_plot_ab_* (clipped VL6, nullModelTop, footnote)
+  df_ab <- utils::read.csv(testthat::test_path("fixtures/ab_test.csv"), stringsAsFactors = FALSE)
+  r_ab <- jaspNg::jasp_test_run(
+    jaspFrequenciesNg::ABTestBayesian, df_ab,
+    list(
+      y1 = "y1", n1 = "n1", y2 = "y2", n2 = "n2",
+      samples = 1500L, setSeed = TRUE, seed = 1L,
+      bayesFactorOrder = "nullModelTop",
+      descriptivesTable = TRUE,
+      priorPosteriorPlot = TRUE, priorPosteriorPlotType = "logOddsRatio",
+      bfSequentialPlot = TRUE, priorPlot = TRUE, priorPlotType = "logOddsRatio"
+    )
+  )
+  jaspNg::expect_valid_document(r_ab$document)
+  expect_identical(r_ab$table("ab_test")$rows[[1L]]$models, "Log odds ratio = 0")
+  expect_equal(r_ab$table("ab_test")$rows[[1L]]$bf, 1.0, tolerance = 1e-12)
+  expect_identical(r_ab$table("ab_test")$footnotes[[1L]]$text, jaspBayesNg::JB_AB_TEST_FOOTNOTE)
+  seq_json <- jaspNg::jasp_to_json(r_ab$plot("plots/sequential")$spec)
+  expect_true(grepl('"clip":true', seq_json, fixed = TRUE))
+  expect_false(grepl("jasp_zoom", seq_json, fixed = TRUE))
+})
