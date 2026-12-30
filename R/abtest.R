@@ -53,11 +53,7 @@ ABTestBayesianOptions <- jaspNg::jasp_options(
       nsamples   = as.integer(nsamples)
     )
   }
-  if (!is.null(seed_val)) {
-    jaspNg::jasp_with_seed(seed_val, run_call())
-  } else {
-    run_call()
-  }
+  jaspNg::jasp_with_optional_seed(!is.null(seed_val), seed_val, run_call())
 }
 
 .ab_fit_step <- jaspNg::jasp_step(cache = "always") %jasp%
@@ -167,11 +163,7 @@ ABTestBayesianOptions <- jaspNg::jasp_options(
       bfminus0 = lbfm0
     )
   }
-  if (!is.null(seed_val)) {
-    jaspNg::jasp_with_seed(seed_val, run_call())
-  } else {
-    run_call()
-  }
+  jaspNg::jasp_with_optional_seed(!is.null(seed_val), seed_val, run_call())
 }
 
 .ab_rob_step <- jaspNg::jasp_step(cache = "always") %jasp%

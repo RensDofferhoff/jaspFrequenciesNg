@@ -118,11 +118,7 @@ InformedBinomialTestBayesianOptions <- jaspNg::jasp_options(
       }
     )
   }
-  if (!is.null(seed_val)) {
-    jaspNg::jasp_with_seed(seed_val, run_call())
-  } else {
-    run_call()
-  }
+  jaspNg::jasp_with_optional_seed(!is.null(seed_val), seed_val, run_call())
 }
 
 .inf_run_binom_fit <- function(succ, size, hr_str, a_vec, b_vec, lvls, nburnin, niter, maxiter, seed_val) {
@@ -153,11 +149,7 @@ InformedBinomialTestBayesianOptions <- jaspNg::jasp_options(
       }
     )
   }
-  if (!is.null(seed_val)) {
-    jaspNg::jasp_with_seed(seed_val, run_call())
-  } else {
-    run_call()
-  }
+  jaspNg::jasp_with_optional_seed(!is.null(seed_val), seed_val, run_call())
 }
 
 .inf_mult_fit_impl <- function(counts, hr_str, alphas, lvls, nburnin, niter, maxiter, seed_val) {
@@ -514,7 +506,7 @@ InformedMultinomialTestBayesian <- jaspNg::jasp_analysis(
     lvls <- f_chr
     counts_vec <- as.numeric(cnts)
   } else {
-    f <- .to_factor(sub[[fac_col]])
+    f <- jaspNg::jasp_to_factor(sub[[fac_col]])
     indiv_chr <- as.character(f)
     tbl <- table(f)
     lvls <- names(tbl)
@@ -677,8 +669,8 @@ InformedBinomialTestBayesian <- jaspNg::jasp_analysis(
     lvls <- f_chr
   } else {
     # Individual binary observations
-    f <- .to_factor(sub[[fac_col]])
-    s_fac <- .to_factor(sub[[suc_col]])
+    f <- jaspNg::jasp_to_factor(sub[[fac_col]])
+    s_fac <- jaspNg::jasp_to_factor(sub[[suc_col]])
     if (nlevels(s_fac) != 2L) {
       jaspNg::jasp_validation_error(
         "The Successes variable must have exactly two levels when Sample Size is omitted.",

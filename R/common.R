@@ -1,9 +1,5 @@
 # Shared helpers for all 11 analyses in `jaspFrequenciesNg` (Classical + Bayesian).
 
-.vovk_sellke_mpr <- function(p) {
-  jaspBayesNg::jb_vovk_sellke_mpr(p)
-}
-
 .disp <- function(data, col) {
   out <- tryCatch(data$display_name(col), error = function(e) as.character(col)[1L])
   if (is.character(out) && length(out) == 1L && startsWith(out, "jasp_enc_hex_")) {
@@ -11,10 +7,6 @@
     if (!is.null(dec) && nzchar(dec)) return(dec)
   }
   out
-}
-
-.bt <- function(x) {
-  paste0("`", gsub("`", "", x, fixed = TRUE), "`")
 }
 
 .parse_formula_num <- function(val, default = NA_real_, name = "value") {
@@ -112,20 +104,4 @@
     )
   }
   out
-}
-
-.safe_col_map <- function(cols, prefix = "v") {
-  cols <- unique(as.character(cols[nzchar(cols)]))
-  safe <- paste0(prefix, seq_along(cols))
-  list(
-    cols = cols,
-    safe = safe,
-    col_to_safe = stats::setNames(safe, cols),
-    safe_to_col = stats::setNames(cols, safe)
-  )
-}
-
-.to_factor <- function(vec) {
-  lvls <- jaspNg::jasp_factor_levels(vec, observed_only = TRUE)
-  factor(as.character(vec), levels = lvls)
 }

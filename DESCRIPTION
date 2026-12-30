@@ -18,6 +18,7 @@ Imports:
     jaspBayesNg,
     jaspGraphsNg,
     jaspNg,
+    jaspStatsNg,
     multibridge,
     plyr,
     stringr,
@@ -33,4 +34,5 @@ URL: https://github.com/RensDofferhoff/jaspFrequenciesNg
 Remotes:
     RensDofferhoff/jaspNg,
     RensDofferhoff/jaspGraphsNg,
-    RensDofferhoff/jaspBayesNg
+    RensDofferhoff/jaspBayesNg,
+    RensDofferhoff/jaspStatsNg

@@ -224,7 +224,7 @@ BinomialTest <- jaspNg::jasp_analysis(
   for (i in seq_along(vars)) {
     v <- vars[i]
     v_disp <- .disp(data, v)
-    vec_raw <- .to_factor(sub[[v]])
+    vec_raw <- jaspNg::jasp_to_factor(sub[[v]])
     ok_v <- !is.na(vec_raw)
     vec <- droplevels(vec_raw[ok_v])
     lvls <- levels(vec)
@@ -274,7 +274,7 @@ BinomialTest <- jaspNg::jasp_analysis(
         p          = res$p
       )
       if (isTRUE(opts$vovk_sellke)) {
-        row_obj$vovk_sellke <- .vovk_sellke_mpr(res$p)
+        row_obj$vovk_sellke <- jaspStatsNg::js_vovk_sellke_mpr(res$p)
       }
       if (isTRUE(opts$ci)) {
         ci_rng <- .binom_ci_step(cnt, n_tot, test_val, alt_r, ci_lvl)
@@ -384,7 +384,7 @@ BinomialTestBayesian <- jaspNg::jasp_analysis(
   for (i in seq_along(vars)) {
     v <- vars[i]
     v_disp <- .disp(data, v)
-    vec_raw <- .to_factor(sub[[v]])
+    vec_raw <- jaspNg::jasp_to_factor(sub[[v]])
     ok_v <- !is.na(vec_raw)
     vec <- droplevels(vec_raw[ok_v])
     lvls <- levels(vec)

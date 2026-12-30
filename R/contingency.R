@@ -109,7 +109,7 @@ ContingencyTablesBayesianOptions <- jaspNg::jasp_options(
     strata <- list(list(layer_vals = list(), df = sub))
   } else {
     lvl_lists <- lapply(layer_vars, function(lv) {
-      f <- .to_factor(sub[[lv]])
+      f <- jaspNg::jasp_to_factor(sub[[lv]])
       c(levels(f), "")
     })
     grid <- do.call(expand.grid, c(lvl_lists, list(stringsAsFactors = FALSE)))
@@ -129,8 +129,8 @@ ContingencyTablesBayesianOptions <- jaspNg::jasp_options(
     }
   }
 
-  row_lvls_all <- levels(.to_factor(sub[[row_var]]))
-  col_lvls_all <- levels(.to_factor(sub[[col_var]]))
+  row_lvls_all <- levels(jaspNg::jasp_to_factor(sub[[row_var]]))
+  col_lvls_all <- levels(jaspNg::jasp_to_factor(sub[[col_var]]))
   if (isTRUE(row_desc)) row_lvls_all <- rev(row_lvls_all)
   if (isTRUE(col_desc)) col_lvls_all <- rev(col_lvls_all)
 
@@ -400,11 +400,9 @@ ContingencyTablesBayesianOptions <- jaspNg::jasp_options(
   lbf10 <- as.numeric(bf_obj@bayesFactor$bf)
   post_samples <- NULL
   if (!identical(sampling_model, "hypergeometric")) {
-    post_samples <- if (!is.null(seed_val)) {
-      jaspNg::jasp_with_seed(seed_val, BayesFactor::posterior(bf_obj, iterations = 10000L))
-    } else {
-      BayesFactor::posterior(bf_obj, iterations = 10000L)
-    }
+    post_samples <- jaspNg::jasp_with_optional_seed(
+      !is.null(seed_val), seed_val, BayesFactor::posterior(bf_obj, iterations = 10000L)
+    )
   }
   list(lbf10 = lbf10, bf10 = jaspBayesNg::jb_safe_exp(lbf10), post_samples = post_samples, dim = dim(mat_clean),
        yr = rowSums(mat_clean), yc = colSums(mat_clean), n = sum(mat_clean))
@@ -610,7 +608,7 @@ ContingencyTables <- jaspNg::jasp_analysis(
             dfv <- if (!is.null(res$chi)) unname(as.integer(res$chi$parameter)) else NULL
             pv  <- if (!is.null(res$chi)) unname(as.numeric(res$chi$p.value)) else NULL
             rr <- fill_layer_row(list(test = "\u03a7\u00b2", value = val, df = dfv, p = pv), st)
-            if (isTRUE(opts$vovk_sellke)) rr$vovk_sellke <- if (!is.null(pv)) .vovk_sellke_mpr(pv) else NULL
+            if (isTRUE(opts$vovk_sellke)) rr$vovk_sellke <- if (!is.null(pv)) jaspStatsNg::js_vovk_sellke_mpr(pv) else NULL
             cs_rows[[length(cs_rows) + 1L]] <- rr
           }
           if (isTRUE(opts$chi_squared_continuity_correction)) {
@@ -618,7 +616,7 @@ ContingencyTables <- jaspNg::jasp_analysis(
             dfv <- if (!is.null(res$chi_cc)) unname(as.integer(res$chi_cc$parameter)) else NULL
             pv  <- if (!is.null(res$chi_cc)) unname(as.numeric(res$chi_cc$p.value)) else NULL
             rr <- fill_layer_row(list(test = "\u03a7\u00b2 continuity correction", value = val, df = dfv, p = pv), st)
-            if (isTRUE(opts$vovk_sellke)) rr$vovk_sellke <- if (!is.null(pv)) .vovk_sellke_mpr(pv) else NULL
+            if (isTRUE(opts$vovk_sellke)) rr$vovk_sellke <- if (!is.null(pv)) jaspStatsNg::js_vovk_sellke_mpr(pv) else NULL
             cs_rows[[length(cs_rows) + 1L]] <- rr
           }
           if (isTRUE(opts$mc_nemar_chi_squared)) {
@@ -632,7 +630,7 @@ ContingencyTables <- jaspNg::jasp_analysis(
               val <- NULL; dfv <- NULL; pv <- NULL
             }
             rr <- fill_layer_row(list(test = "McNemar's \u03a7\u00b2", value = val, df = dfv, p = pv), st)
-            if (isTRUE(opts$vovk_sellke)) rr$vovk_sellke <- if (!is.null(pv)) .vovk_sellke_mpr(pv) else NULL
+            if (isTRUE(opts$vovk_sellke)) rr$vovk_sellke <- if (!is.null(pv)) jaspStatsNg::js_vovk_sellke_mpr(pv) else NULL
             cs_rows[[length(cs_rows) + 1L]] <- rr
           }
           if (isTRUE(opts$mc_nemar_chi_squared_continuity_correction)) {
@@ -646,7 +644,7 @@ ContingencyTables <- jaspNg::jasp_analysis(
               val <- NULL; dfv <- NULL; pv <- NULL
             }
             rr <- fill_layer_row(list(test = "McNemar's \u03a7\u00b2 continuity correction", value = val, df = dfv, p = pv), st)
-            if (isTRUE(opts$vovk_sellke)) rr$vovk_sellke <- if (!is.null(pv)) .vovk_sellke_mpr(pv) else NULL
+            if (isTRUE(opts$vovk_sellke)) rr$vovk_sellke <- if (!is.null(pv)) jaspStatsNg::js_vovk_sellke_mpr(pv) else NULL
             cs_rows[[length(cs_rows) + 1L]] <- rr
           }
           if (isTRUE(opts$likelihood_ratio)) {
@@ -654,7 +652,7 @@ ContingencyTables <- jaspNg::jasp_analysis(
             dfv <- if (!is.null(res$assoc)) as.integer(res$assoc$chisq_tests[3L]) else NULL
             pv  <- if (!is.null(res$assoc)) as.numeric(res$assoc$chisq_tests[5L]) else NULL
             rr <- fill_layer_row(list(test = "Likelihood ratio", value = val, df = dfv, p = pv), st)
-            if (isTRUE(opts$vovk_sellke)) rr$vovk_sellke <- if (!is.null(pv)) .vovk_sellke_mpr(pv) else NULL
+            if (isTRUE(opts$vovk_sellke)) rr$vovk_sellke <- if (!is.null(pv)) jaspStatsNg::js_vovk_sellke_mpr(pv) else NULL
             cs_rows[[length(cs_rows) + 1L]] <- rr
           }
           rn <- fill_layer_row(list(test = "N", value = as.numeric(res$n), df = NULL, p = NULL), st)
@@ -833,7 +831,7 @@ ContingencyTables <- jaspNg::jasp_analysis(
             zv  <- if (!is.null(kt)) kt$statistic else NaN
             pv  <- if (!is.null(kt)) kt$p.value else NaN
             rr <- fill_layer_row(list(measure = "Kendall's Tau-b", value = val, z = zv, p = pv), st)
-            if (isTRUE(opts$vovk_sellke)) rr$vovk_sellke <- .vovk_sellke_mpr(pv)
+            if (isTRUE(opts$vovk_sellke)) rr$vovk_sellke <- jaspStatsNg::js_vovk_sellke_mpr(pv)
             kt_rows[[length(kt_rows) + 1L]] <- rr
           }
           if (isTRUE(opts$kendalls_tau_c)) {

@@ -44,7 +44,7 @@ RegressionLogLinearBayesianOptions <- jaspNg::jasp_options(
 
   ok <- rep(TRUE, nrow(sub))
   for (fv in facs) {
-    sub[[fv]] <- .to_factor(sub[[fv]])
+    sub[[fv]] <- jaspNg::jasp_to_factor(sub[[fv]])
     ok <- ok & !is.na(sub[[fv]])
   }
   if (nzchar(cnt_var)) {
@@ -84,18 +84,19 @@ RegressionLogLinearBayesianOptions <- jaspNg::jasp_options(
   }
 
   # Map to safe short identifiers (D11 token safety for glm & conting::bcct)
-  cmap <- .safe_col_map(facs, prefix = "f")
+  am <- jaspNg::jasp_alias_map(facs, prefix = "f")
+  safe_cols <- unname(am$to_safe)
   if (!nzchar(cnt_var)) {
     cnt_df <- plyr::count(sub[, facs, drop = FALSE])
     df_safe <- data.frame(y = as.numeric(cnt_df$freq), stringsAsFactors = FALSE)
-    for (fv in facs) df_safe[[cmap$col_to_safe[[fv]]]] <- cnt_df[[fv]]
+    for (fv in facs) df_safe[[am$to_safe[[fv]]]] <- cnt_df[[fv]]
   } else {
     df_safe <- data.frame(y = as.numeric(sub[[cnt_var]]), stringsAsFactors = FALSE)
-    for (fv in facs) df_safe[[cmap$col_to_safe[[fv]]]] <- sub[[fv]]
+    for (fv in facs) df_safe[[am$to_safe[[fv]]]] <- sub[[fv]]
   }
 
   safe_terms <- vapply(terms_parsed, function(tm) {
-    sv <- unname(cmap$col_to_safe[tm$components])
+    sv <- unname(am$to_safe[tm$components])
     sv <- sv[!is.na(sv)]
     paste(sv, collapse = ":")
   }, character(1L))
@@ -106,13 +107,13 @@ RegressionLogLinearBayesianOptions <- jaspNg::jasp_options(
 
   disp_map <- stats::setNames(
     vapply(facs, function(fv) .disp(data, fv), character(1L)),
-    cmap$safe
+    safe_cols
   )
 
   list(
     df_safe    = df_safe,
     safe_terms = safe_terms,
-    cmap       = cmap,
+    safe_cols  = safe_cols,
     disp_map   = disp_map
   )
 }
@@ -130,23 +131,15 @@ RegressionLogLinearBayesianOptions <- jaspNg::jasp_options(
 
 .loglin_fit_step <- jaspNg::jasp_step(cache = "auto") %jasp%
   function(df_safe, safe_terms) {
-    fml <- stats::as.formula(paste("y ~", paste(safe_terms, collapse = " + ")))
+    fml <- jaspNg::jasp_safe_formula(lhs = "y", rhs_terms = safe_terms)
     fit <- stats::glm(fml, family = stats::poisson(), data = df_safe)
     anv <- stats::anova(fit, test = "Chisq")
     sm  <- summary(fit)$coefficients
     list(anova = anv, coefs = sm)
   }
 
-.strip_bcct_env <- function(obj) {
-  obj <- jaspNg::jasp_strip_model_env(obj)
-  if (is.list(obj) && !is.null(obj$maximal.mod)) {
-    obj$maximal.mod <- jaspNg::jasp_strip_model_env(obj$maximal.mod)
-  }
-  obj
-}
-
 .bloglin_bcct_impl <- function(df_safe, safe_terms, prior_shape, prior_scale, sampling_method, manual_samples, seed_val) {
-  fml <- stats::as.formula(paste("y ~", paste(safe_terms, collapse = " + ")))
+  fml <- jaspNg::jasp_safe_formula(lhs = "y", rhs_terms = safe_terms)
   run_bcct <- function() {
     tryCatch(
       conting::bcct(
@@ -166,7 +159,7 @@ RegressionLogLinearBayesianOptions <- jaspNg::jasp_options(
       }
     )
   }
-  bcct_obj <- if (!is.null(seed_val)) jaspNg::jasp_with_seed(seed_val, run_bcct()) else run_bcct()
+  bcct_obj <- jaspNg::jasp_with_optional_seed(!is.null(seed_val), seed_val, run_bcct())
   n_burn <- 2000 * 0.2
   if (identical(sampling_method, "manual")) {
     run_bcctu <- function() {
@@ -175,10 +168,10 @@ RegressionLogLinearBayesianOptions <- jaspNg::jasp_options(
         error = function(e) jaspNg::jasp_validation_error(paste("R package 'conting' error:", conditionMessage(e)))
       )
     }
-    bcct_obj <- if (!is.null(seed_val)) jaspNg::jasp_with_seed(seed_val, run_bcctu()) else run_bcctu()
+    bcct_obj <- jaspNg::jasp_with_optional_seed(!is.null(seed_val), seed_val, run_bcctu())
     n_burn <- (2000 + as.numeric(manual_samples)) * 0.2
   }
-  bcct_obj <- .strip_bcct_env(bcct_obj)
+  bcct_obj <- jaspNg::jasp_strip_model_env(bcct_obj)
   list(bcct = bcct_obj, n_burnin = n_burn)
 }
 
@@ -265,7 +258,7 @@ RegressionLogLinear <- jaspNg::jasp_analysis(
         res_dev = res_dev,
         p       = pv
       )
-      if (isTRUE(opts$vovk_sellke)) rr$vovk_sellke <- .vovk_sellke_mpr(pv)
+      if (isTRUE(opts$vovk_sellke)) rr$vovk_sellke <- jaspStatsNg::js_vovk_sellke_mpr(pv)
     }
     anv_rows[[i]] <- rr
   }
@@ -276,7 +269,7 @@ RegressionLogLinear <- jaspNg::jasp_analysis(
 
   if (isTRUE(opts$regression_coefficients_estimates)) {
     lookup <- list("(Intercept)" = "(Intercept)")
-    for (sf in prep$cmap$safe) {
+    for (sf in prep$safe_cols) {
       lvls <- levels(prep$df_safe[[sf]])
       disp <- prep$disp_map[[sf]]
       for (lv in lvls) {
@@ -325,7 +318,7 @@ RegressionLogLinear <- jaspNg::jasp_analysis(
       }
       rr$z <- zv[i]
       rr$p <- pv[i]
-      if (isTRUE(opts$vovk_sellke)) rr$vovk_sellke <- .vovk_sellke_mpr(pv[i])
+      if (isTRUE(opts$vovk_sellke)) rr$vovk_sellke <- jaspStatsNg::js_vovk_sellke_mpr(pv[i])
       c_rows[[i]] <- rr
     }
     report$table("coefficients", "Coefficients", c_cols, c_rows, footnotes = fn_vs)
@@ -405,7 +398,7 @@ RegressionLogLinearBayesian <- jaspNg::jasp_analysis(
 
   # Lookup table for conting coefficient indexing (original factor levels numbered 1..L; contr.sum drops last level)
   lookup <- list("(Intercept)" = "(Intercept)")
-  for (sf in prep$cmap$safe) {
+  for (sf in prep$safe_cols) {
     lvls <- levels(prep$df_safe[[sf]])
     disp <- prep$disp_map[[sf]]
     for (i in seq_along(lvls)) {

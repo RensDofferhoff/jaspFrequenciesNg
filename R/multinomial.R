@@ -113,7 +113,7 @@ MultinomialTestBayesianOptions <- jaspNg::jasp_options(
       exp_vec <- stats::setNames(ev, fact_chr)
     }
   } else {
-    fac <- .to_factor(sub[[fac_col]])
+    fac <- jaspNg::jasp_to_factor(sub[[fac_col]])
     tbl <- table(fac)
     counts_vec <- stats::setNames(as.integer(tbl), names(tbl))
     exp_vec <- NULL
@@ -330,7 +330,7 @@ MultinomialTest <- jaspNg::jasp_analysis(
   for (nm in names(res)) {
     r <- res[[nm]]
     row_obj <- list(case = nm, chisquare = r$chisq, df = r$df, p = r$p)
-    if (isTRUE(opts$vovk_sellke)) row_obj$vovk_sellke <- .vovk_sellke_mpr(r$p)
+    if (isTRUE(opts$vovk_sellke)) row_obj$vovk_sellke <- jaspStatsNg::js_vovk_sellke_mpr(r$p)
     rows[[length(rows) + 1L]] <- row_obj
     if (!is.null(r$warn) && nzchar(r$warn)) fn_texts <- c(fn_texts, r$warn)
   }
