@@ -95,38 +95,29 @@ ContingencyTablesBayesianOptions <- jaspNg::jasp_options(
   C <- sum(pi_c * x) / 2
   D <- sum(pi_d * x) / 2
   psi <- 2 * (D * pi_c - C * pi_d) / (C + D)^2
-  sigma2 <- sum(x * psi^2) - sum(x * psi)^2
+  sigma <- sqrt(max(0, sum(x * psi^2) - sum(x * psi)^2))
   gamma <- (C - D) / (C + D)
-  z <- stats::qnorm(1 - (1 - level) / 2)
-  ci <- z * sqrt(max(0, sigma2)) * c(-1, 1) + gamma
-  list(gamma = gamma, sigma = sqrt(max(0, sigma2)),
-       ci = c(max(ci[1L], -1), min(ci[2L], 1)), C = C, D = D)
+  ci <- jaspStatsNg::js_z_ci(gamma, sigma, ci_level = level)
+  list(gamma = gamma, sigma = sigma, ci = c(max(ci[1L], -1), min(ci[2L], 1)), C = C, D = D)
 }
 
 .ct_build_strata <- function(sub, row_var, col_var, cnt_var, layer_vars, row_desc, col_desc) {
-  # Build layer combinations (+ Total)
   if (length(layer_vars) == 0L) {
     strata <- list(list(layer_vals = list(), df = sub))
   } else {
-    lvl_lists <- lapply(layer_vars, function(lv) {
-      f <- jaspNg::jasp_to_factor(sub[[lv]])
-      c(levels(f), "")
-    })
+    lvl_lists <- lapply(layer_vars, function(lv) c(levels(jaspNg::jasp_to_factor(sub[[lv]])), ""))
     grid <- do.call(expand.grid, c(lvl_lists, list(stringsAsFactors = FALSE)))
     names(grid) <- layer_vars
-    strata <- vector("list", nrow(grid))
-    for (r in seq_len(nrow(grid))) {
+    strata <- lapply(seq_len(nrow(grid)), function(r) {
       mask <- rep(TRUE, nrow(sub))
       lvals <- list()
       for (lv in layer_vars) {
         val <- grid[[lv]][r]
         lvals[[lv]] <- if (nzchar(val)) val else "Total"
-        if (nzchar(val)) {
-          mask <- mask & !is.na(sub[[lv]]) & (as.character(sub[[lv]]) == val)
-        }
+        if (nzchar(val)) mask <- mask & !is.na(sub[[lv]]) & (as.character(sub[[lv]]) == val)
       }
-      strata[[r]] <- list(layer_vals = lvals, df = sub[mask, , drop = FALSE])
-    }
+      list(layer_vals = lvals, df = sub[mask, , drop = FALSE])
+    })
   }
 
   row_lvls_all <- levels(jaspNg::jasp_to_factor(sub[[row_var]]))
@@ -157,26 +148,94 @@ ContingencyTablesBayesianOptions <- jaspNg::jasp_options(
   list(strata = strata, row_lvls = row_lvls_all, col_lvls = col_lvls_all)
 }
 
-.ct_emit_main_table <- function(report, tbl_id, strata_info, row_disp, col_disp, layer_disps,
-                                counts_fp, opts) {
-  show_obs  <- isTRUE(opts$counts_observed)
-  show_exp  <- isTRUE(opts$counts_expected)
-  show_rpct <- isTRUE(opts$percentages_row)
-  show_cpct <- isTRUE(opts$percentages_column)
-  show_tpct <- isTRUE(opts$percentages_total)
-  show_ru   <- isTRUE(opts$residuals_unstandardized)
-  show_rp   <- isTRUE(opts$residuals_pearson)
-  show_rs   <- isTRUE(opts$residuals_standardized)
+.ct_prepare_inputs <- function(data, opts, check_int_max = FALSE) {
+  layers_parsed <- .parse_layers(opts$layers)
+  layer_vars <- unlist(lapply(layers_parsed, `[[`, "variables"), use.names = FALSE)
+  layer_vars <- layer_vars[nzchar(layer_vars)]
+  cnt_var <- opts$counts
 
+  req <- unique(c(opts$rows, opts$columns, layer_vars, if (nzchar(cnt_var)) cnt_var))
+  sub <- data$select(req)$to_data_frame()
+  if (nzchar(cnt_var)) {
+    sub[[cnt_var]] <- jaspNg::jasp_to_numeric(sub[[cnt_var]])
+    if (any(sub[[cnt_var]] < 0, na.rm = TRUE) || any(is.infinite(sub[[cnt_var]]), na.rm = TRUE)) {
+      jaspNg::jasp_validation_error("Counts must be finite and non-negative.")
+    }
+    if (isTRUE(check_int_max) &&
+        (any(sub[[cnt_var]] > .Machine$integer.max, na.rm = TRUE) ||
+         sum(sub[[cnt_var]], na.rm = TRUE) > .Machine$integer.max)) {
+      jaspNg::jasp_validation_error("Counts exceed maximum supported integer value for Bayesian Contingency Tables.")
+    }
+  }
+  counts_fp <- nzchar(cnt_var) && any({
+    cv_chk <- stats::na.omit(as.numeric(sub[[cnt_var]]))
+    cv_chk[is.finite(cv_chk)] != round(cv_chk[is.finite(cv_chk)])
+  })
+  layer_disps <- vapply(layer_vars, function(v) .disp(data, v), character(1L))
+  layer_keys  <- if (length(layer_vars) > 0L) paste0("lay_", seq_along(layer_vars)) else character(0)
+
+  list(
+    sub         = sub,
+    cnt_var     = cnt_var,
+    counts_fp   = counts_fp,
+    layer_vars  = layer_vars,
+    layer_disps = layer_disps,
+    layer_keys  = layer_keys,
+    add_layer_cols = function(cols) {
+      for (li in seq_along(layer_disps)) {
+        cols[[length(cols) + 1L]] <- jaspNg::jasp_col(layer_keys[li], layer_disps[li], "string")
+      }
+      cols
+    },
+    fill_layer_row = function(r, st) {
+      for (li in seq_along(layer_disps)) r[[layer_keys[li]]] <- st$layer_vals[[li]]
+      r
+    }
+  )
+}
+
+.ct_prepare_pair <- function(data, prep, rv, cv, pair_idx, opts) {
+  r_disp <- .disp(data, rv)
+  c_disp <- .disp(data, cv)
+  tag <- jaspNg::jasp_safe_slug_id(as.character(pair_idx), paste0(r_disp, "_", c_disp))
+
+  pair_cols <- unique(c(rv, cv, prep$layer_vars, if (nzchar(prep$cnt_var)) prep$cnt_var))
+  ok <- rep(TRUE, nrow(prep$sub))
+  for (pc in pair_cols) ok <- ok & !is.na(prep$sub[[pc]])
+  sub_p <- prep$sub[ok, pair_cols, drop = FALSE]
+  if (nrow(sub_p) == 0L) {
+    jaspNg::jasp_validation_error(sprintf("No complete cases for %s x %s.", r_disp, c_disp))
+  }
+
+  st_info <- .ct_build_strata(
+    sub_p, rv, cv, prep$cnt_var, prep$layer_vars,
+    identical(opts$row_order, "descending"),
+    identical(opts$column_order, "descending")
+  )
+  if (length(st_info$row_lvls) < 2L || length(st_info$col_lvls) < 2L) {
+    msg <- sprintf("Both '%s' and '%s' must have at least 2 levels.", r_disp, c_disp)
+    oerrs <- list()
+    if (length(st_info$row_lvls) < 2L) {
+      oerrs[[length(oerrs) + 1L]] <- jaspNg::jasp_option_error("rows", msg, variable = r_disp, code = "min_levels")
+    }
+    if (length(st_info$col_lvls) < 2L) {
+      oerrs[[length(oerrs) + 1L]] <- jaspNg::jasp_option_error("columns", msg, variable = c_disp, code = "min_levels")
+    }
+    jaspNg::jasp_validation_error(msg, option_errors = oerrs)
+  }
+  list(r_disp = r_disp, c_disp = c_disp, tag = tag, st_info = st_info)
+}
+
+.ct_emit_main_table <- function(report, tbl_id, strata_info, row_disp, col_disp, prep, opts) {
   active_metrics <- c(
-    if (show_obs)  "counts",
-    if (show_exp)  "expected",
-    if (show_rpct) "row_pct",
-    if (show_cpct) "col_pct",
-    if (show_tpct) "tot_pct",
-    if (show_ru)   "res_unstd",
-    if (show_rp)   "res_pearson",
-    if (show_rs)   "res_std"
+    if (isTRUE(opts$counts_observed))          "counts",
+    if (isTRUE(opts$counts_expected))          "expected",
+    if (isTRUE(opts$percentages_row))          "row_pct",
+    if (isTRUE(opts$percentages_column))       "col_pct",
+    if (isTRUE(opts$percentages_total))        "tot_pct",
+    if (isTRUE(opts$residuals_unstandardized)) "res_unstd",
+    if (isTRUE(opts$residuals_pearson))        "res_pearson",
+    if (isTRUE(opts$residuals_standardized))   "res_std"
   )
   if (length(active_metrics) == 0L) return(invisible(NULL))
 
@@ -193,61 +252,46 @@ ContingencyTablesBayesianOptions <- jaspNg::jasp_options(
 
   col_lvls <- strata_info$col_lvls
   col_keys <- paste0("c_", seq_along(col_lvls))
-  layer_keys <- if (length(layer_disps) > 0L) paste0("lay_", seq_along(layer_disps)) else character(0)
-
-  cols <- list()
-  for (li in seq_along(layer_disps)) {
-    cols[[length(cols) + 1L]] <- jaspNg::jasp_col(layer_keys[li], layer_disps[li], "string")
-  }
+  cols <- prep$add_layer_cols(list())
   cols[[length(cols) + 1L]] <- jaspNg::jasp_col("row_level", row_disp, "string")
   if (length(active_metrics) > 1L) {
     cols[[length(cols) + 1L]] <- jaspNg::jasp_col("metric", "", "string")
   }
   max_tot <- max(vapply(strata_info$strata, function(st) sum(st$mat), numeric(1L)), 0)
-  obs_only_int <- identical(active_metrics, "counts") && !counts_fp && !isTRUE(opts$counts_hidden_small_counts) &&
+  hide_small <- isTRUE(opts$counts_hidden_small_counts)
+  hide_thr <- as.numeric(opts$counts_hidden_small_counts_threshold %||% 5)
+  obs_only_int <- identical(active_metrics, "counts") && !prep$counts_fp && !hide_small &&
     is.finite(max_tot) && max_tot <= .Machine$integer.max
+
   for (ci in seq_along(col_lvls)) {
-    ctype <- if (isTRUE(opts$counts_hidden_small_counts) && show_obs && length(active_metrics) == 1L) "string"
+    ctype <- if (hide_small && isTRUE(opts$counts_observed) && length(active_metrics) == 1L) "string"
              else if (obs_only_int) "int" else "number"
     cols[[length(cols) + 1L]] <- jaspNg::jasp_col(col_keys[ci], col_lvls[ci], ctype, overtitle = col_disp)
   }
   if (isTRUE(opts$margin_show_totals)) {
-    tot_type <- if (obs_only_int) "int" else "number"
-    cols[[length(cols) + 1L]] <- jaspNg::jasp_col("total", "Total", tot_type)
+    cols[[length(cols) + 1L]] <- jaspNg::jasp_col("total", "Total", if (obs_only_int) "int" else "number")
   }
-
-  hide_small <- isTRUE(opts$counts_hidden_small_counts)
-  hide_thr <- as.numeric(opts$counts_hidden_small_counts_threshold %||% 5)
 
   rows <- list()
   for (st in strata_info$strata) {
     mat <- st$mat
+    na_m <- matrix(NA_real_, nrow(mat), ncol(mat))
     chi <- tryCatch(suppressWarnings(stats::chisq.test(mat, correct = FALSE)), error = function(e) NULL)
-    exp_m  <- if (!is.null(chi)) chi$expected else matrix(NA_real_, nrow(mat), ncol(mat))
-    rpct_m <- tryCatch(prop.table(mat, 1L), error = function(e) matrix(NA_real_, nrow(mat), ncol(mat)))
-    cpct_m <- tryCatch(prop.table(mat, 2L), error = function(e) matrix(NA_real_, nrow(mat), ncol(mat)))
-    tpct_m <- tryCatch(prop.table(mat), error = function(e) matrix(NA_real_, nrow(mat), ncol(mat)))
+    exp_m  <- if (!is.null(chi)) chi$expected else na_m
+    rpct_m <- tryCatch(prop.table(mat, 1L), error = function(e) na_m)
+    cpct_m <- tryCatch(prop.table(mat, 2L), error = function(e) na_m)
+    tpct_m <- tryCatch(prop.table(mat), error = function(e) na_m)
     ru_m   <- mat - exp_m
-    rp_m   <- if (!is.null(chi)) chi$residuals else matrix(NA_real_, nrow(mat), ncol(mat))
-    rs_m   <- if (!is.null(chi)) chi$stdres else matrix(NA_real_, nrow(mat), ncol(mat))
+    rp_m   <- if (!is.null(chi)) chi$residuals else na_m
+    rs_m   <- if (!is.null(chi)) chi$stdres else na_m
 
-    add_layer <- function(r) {
-      for (li in seq_along(layer_disps)) {
-        r[[layer_keys[li]]] <- st$layer_vals[[li]]
-      }
-      r
-    }
-
-    r_tot <- rowSums(mat)
-    c_tot <- colSums(mat)
-    g_tot <- sum(mat)
+    r_tot <- rowSums(mat); c_tot <- colSums(mat); g_tot <- sum(mat)
 
     for (ri in seq_len(nrow(mat))) {
       rlv <- rownames(mat)[ri]
       for (mk in active_metrics) {
-        row_obj <- add_layer(list(row_level = rlv))
+        row_obj <- prep$fill_layer_row(list(row_level = rlv), st)
         if (length(active_metrics) > 1L) row_obj$metric <- metric_lbl[[mk]]
-
         vals_vec <- switch(mk,
           counts      = as.numeric(mat[ri, ]),
           expected    = as.numeric(exp_m[ri, ]),
@@ -268,25 +312,22 @@ ContingencyTablesBayesianOptions <- jaspNg::jasp_options(
           }
         }
         if (isTRUE(opts$margin_show_totals)) {
-          tval <- switch(mk,
+          row_obj$total <- switch(mk,
             counts      = if (obs_only_int) as.integer(r_tot[ri]) else r_tot[ri],
             expected    = sum(exp_m[ri, ]),
             row_pct     = sum(rpct_m[ri, ]),
             col_pct     = if (g_tot > 0) r_tot[ri] / g_tot else NA_real_,
             tot_pct     = if (g_tot > 0) r_tot[ri] / g_tot else NA_real_,
-            res_unstd   = NULL,
-            res_pearson = NULL,
-            res_std     = NULL
+            NULL
           )
-          row_obj$total <- tval
         }
         rows[[length(rows) + 1L]] <- row_obj
       }
     }
 
     if (isTRUE(opts$margin_show_totals)) {
-      for (mk in active_metrics[active_metrics %in% c("counts", "expected", "row_pct", "col_pct", "tot_pct")]) {
-        row_obj <- add_layer(list(row_level = "Total"))
+      for (mk in intersect(active_metrics, c("counts", "expected", "row_pct", "col_pct", "tot_pct"))) {
+        row_obj <- prep$fill_layer_row(list(row_level = "Total"), st)
         if (length(active_metrics) > 1L) row_obj$metric <- metric_lbl[[mk]]
         vals_vec <- switch(mk,
           counts   = as.numeric(c_tot),
@@ -301,9 +342,7 @@ ContingencyTablesBayesianOptions <- jaspNg::jasp_options(
         row_obj$total <- switch(mk,
           counts   = if (obs_only_int) as.integer(g_tot) else g_tot,
           expected = sum(exp_m),
-          row_pct  = if (g_tot > 0) 1.0 else NA_real_,
-          col_pct  = if (g_tot > 0) 1.0 else NA_real_,
-          tot_pct  = if (g_tot > 0) 1.0 else NA_real_
+          if (g_tot > 0) 1.0 else NA_real_
         )
         rows[[length(rows) + 1L]] <- row_obj
       }
@@ -321,17 +360,23 @@ ContingencyTablesBayesianOptions <- jaspNg::jasp_options(
     chi_cc <- if (is_2x2) tryCatch(suppressWarnings(stats::chisq.test(mat, correct = TRUE)), error = function(e) NULL) else NULL
     mcnemar <- if (is_2x2) tryCatch(suppressWarnings(stats::mcnemar.test(mat, correct = FALSE)), error = function(e) NULL) else NULL
     mcnemar_cc <- if (is_2x2) tryCatch(suppressWarnings(stats::mcnemar.test(mat, correct = TRUE)), error = function(e) NULL) else NULL
-    assoc <- tryCatch(vcd::assocstats(mat), error = function(e) NULL)
+    assoc <- tryCatch(
+      jaspNg::jasp_with_sandbox_guards(vcd::assocstats(mat), single_core = TRUE, null_device = TRUE),
+      error = function(e) NULL
+    )
     list(chi = chi, chi_cc = chi_cc, mcnemar = mcnemar, mcnemar_cc = mcnemar_cc, assoc = assoc, n = sum(mat))
   }
 
 .ct_or_vcd_step <- jaspNg::jasp_step(cache = "auto") %jasp%
   function(mat, or_ci_lvl) {
-    tryCatch({
-      o <- vcd::oddsratio(mat)
-      ci <- stats::confint(o, level = or_ci_lvl)
-      c(unname(as.numeric(o$coefficients)), ci[1L], ci[2L])
-    }, error = function(e) c(NaN, NA_real_, NA_real_))
+    tryCatch(
+      jaspNg::jasp_with_sandbox_guards({
+        o <- vcd::oddsratio(mat)
+        ci <- stats::confint(o, level = or_ci_lvl)
+        c(unname(as.numeric(o$coefficients)), ci[1L], ci[2L])
+      }, single_core = TRUE, null_device = TRUE),
+      error = function(e) c(NaN, NA_real_, NA_real_)
+    )
   }
 
 .ct_fisher_step <- jaspNg::jasp_step(cache = "auto") %jasp%
@@ -351,27 +396,23 @@ ContingencyTablesBayesianOptions <- jaspNg::jasp_options(
   function(mat) {
     kt <- tryCatch({
       cd <- as.data.frame(stats::ftable(mat))
-      v1 <- rep(as.numeric(cd[, 1L]), times = cd$Freq)
-      v2 <- rep(as.numeric(cd[, 2L]), times = cd$Freq)
-      stats::cor.test(v1, v2, method = "kendall")
+      stats::cor.test(rep(as.numeric(cd[, 1L]), times = cd$Freq),
+                      rep(as.numeric(cd[, 2L]), times = cd$Freq),
+                      method = "kendall")
     }, error = function(e) NULL)
     if (is.null(kt)) return(NULL)
-    list(
-      estimate  = unname(as.numeric(kt$estimate)),
-      statistic = unname(as.numeric(kt$statistic)),
-      p.value   = as.numeric(kt$p.value)
-    )
+    list(estimate = unname(as.numeric(kt$estimate)),
+         statistic = unname(as.numeric(kt$statistic)),
+         p.value = as.numeric(kt$p.value))
   }
 
 .ct_mantelhaen_step <- jaspNg::jasp_step(cache = "auto") %jasp%
   function(arr) {
     mh <- tryCatch(stats::mantelhaen.test(arr), error = function(e) NULL)
     if (is.null(mh)) return(NULL)
-    list(
-      statistic = unname(as.numeric(mh$statistic)),
-      parameter = unname(as.integer(mh$parameter)),
-      p.value   = as.numeric(mh$p.value)
-    )
+    list(statistic = unname(as.numeric(mh$statistic)),
+         parameter = unname(as.integer(mh$parameter)),
+         p.value = as.numeric(mh$p.value))
   }
 
 .ct_bayes_fit_impl <- function(mat, sampling_model, prior_concentration, seed_val) {
@@ -391,21 +432,22 @@ ContingencyTablesBayesianOptions <- jaspNg::jasp_options(
     jaspNg::jasp_validation_error("Counts exceed maximum supported integer value for Bayesian Contingency Tables.")
   }
   mat_clean <- unname(matrix(as.integer(round(mat)), nrow = nrow(mat), ncol = ncol(mat)))
-  bf_obj <- BayesFactor::contingencyTableBF(
-    mat_clean,
-    sampleType         = sample_type,
-    priorConcentration = prior_concentration,
-    fixedMargin        = fixed_margin
-  )
-  lbf10 <- as.numeric(bf_obj@bayesFactor$bf)
-  post_samples <- NULL
-  if (!identical(sampling_model, "hypergeometric")) {
-    post_samples <- jaspNg::jasp_with_optional_seed(
-      !is.null(seed_val), seed_val, BayesFactor::posterior(bf_obj, iterations = 10000L)
+  jaspNg::jasp_with_sandbox_guards({
+    bf_obj <- BayesFactor::contingencyTableBF(
+      mat_clean,
+      sampleType         = sample_type,
+      priorConcentration = prior_concentration,
+      fixedMargin        = fixed_margin
     )
-  }
-  list(lbf10 = lbf10, bf10 = jaspBayesNg::jb_safe_exp(lbf10), post_samples = post_samples, dim = dim(mat_clean),
-       yr = rowSums(mat_clean), yc = colSums(mat_clean), n = sum(mat_clean))
+    lbf10 <- as.numeric(bf_obj@bayesFactor$bf)
+    post_samples <- if (!identical(sampling_model, "hypergeometric")) {
+      jaspNg::jasp_with_optional_seed(
+        !is.null(seed_val), seed_val, BayesFactor::posterior(bf_obj, iterations = 10000L)
+      )
+    } else NULL
+    list(lbf10 = lbf10, bf10 = jaspBayesNg::jb_safe_exp(lbf10), post_samples = post_samples,
+         dim = dim(mat_clean), yr = rowSums(mat_clean), yc = colSums(mat_clean), n = sum(mat_clean))
+  }, single_core = TRUE, null_device = TRUE)
 }
 
 .ct_bayes_fit_step <- jaspNg::jasp_step(cache = "always") %jasp%
@@ -430,43 +472,28 @@ ContingencyTablesBayesianOptions <- jaspNg::jasp_options(
     I <- fit_res$dim[1L]; J <- fit_res$dim[2L]
     k <- min(I, J); N <- fit_res$n
     yr <- fit_res$yr; yc <- fit_res$yc
-
-    chi2_of <- function(mat_2d) {
-      # Exact match to Classic contingencytablesbayesian.R (which calls chisq.test(matrix(data, I)))
-      suppressWarnings(unname(stats::chisq.test(mat_2d)$statistic))
-    }
+    chi2_of <- function(mat_2d) suppressWarnings(unname(stats::chisq.test(mat_2d)$statistic))
 
     if (identical(sampling_model, "poisson")) {
-      lam <- as.matrix(ch)
-      n_draw <- nrow(lam)
-      cv <- numeric(n_draw)
-      sum_l <- rowSums(lam)
+      lam <- as.matrix(ch); n_draw <- nrow(lam); cv <- numeric(n_draw); sum_l <- rowSums(lam)
       for (i in seq_len(n_draw)) {
         if ((i %% 1000L) == 0L) jaspNg::jasp_check_cancelled()
-        m <- matrix(lam[i, ], nrow = I, ncol = J)
-        cv[i] <- sqrt(chi2_of(m) / (sum_l[i] * (k - 1)))
+        cv[i] <- sqrt(chi2_of(matrix(lam[i, ], nrow = I, ncol = J)) / (sum_l[i] * (k - 1)))
       }
     } else if (identical(sampling_model, "jointMultinomial")) {
-      th <- as.matrix(ch)
-      n_draw <- nrow(th)
-      cv <- numeric(n_draw)
+      th <- as.matrix(ch); n_draw <- nrow(th); cv <- numeric(n_draw)
       for (i in seq_len(n_draw)) {
         if ((i %% 1000L) == 0L) jaspNg::jasp_check_cancelled()
-        m <- matrix(th[i, ] * N, nrow = I, ncol = J)
-        cv[i] <- sqrt(chi2_of(m) / (N * (k - 1)))
+        cv[i] <- sqrt(chi2_of(matrix(th[i, ] * N, nrow = I, ncol = J)) / (N * (k - 1)))
       }
     } else {
-      idx <- grep("omega", colnames(ch))
-      th <- as.matrix(ch[, idx, drop = FALSE])
-      n_draw <- nrow(th)
-      cv <- numeric(n_draw)
+      th <- as.matrix(ch[, grep("omega", colnames(ch)), drop = FALSE])
+      n_draw <- nrow(th); cv <- numeric(n_draw)
+      rows_fixed <- identical(sampling_model, "independentMultinomialRowsFixed")
       for (i in seq_len(n_draw)) {
         if ((i %% 1000L) == 0L) jaspNg::jasp_check_cancelled()
-        m <- if (identical(sampling_model, "independentMultinomialRowsFixed")) {
-          yr * matrix(th[i, ], nrow = I, ncol = J)
-        } else {
-          yc * matrix(th[i, ], nrow = J, ncol = I, byrow = TRUE)
-        }
+        m <- if (rows_fixed) yr * matrix(th[i, ], nrow = I, ncol = J)
+             else yc * matrix(th[i, ], nrow = J, ncol = I, byrow = TRUE)
         cv[i] <- sqrt(chi2_of(m) / (N * (k - 1)))
       }
     }
@@ -476,14 +503,8 @@ ContingencyTablesBayesianOptions <- jaspNg::jasp_options(
 .ct_bayes_log_or_samples <- function(fit_res, sampling_model) {
   ch <- fit_res$post_samples
   if (is.null(ch)) return(NULL)
-  if (sampling_model %in% c("poisson", "jointMultinomial")) {
-    df <- as.data.frame(ch)
-    lor <- log((df[, 1L] * df[, 4L]) / (df[, 2L] * df[, 3L]))
-  } else {
-    df <- as.data.frame(ch[, 7L:10L, drop = FALSE])
-    lor <- log((df[, 1L] * df[, 4L]) / (df[, 2L] * df[, 3L]))
-  }
-  lor
+  df <- if (sampling_model %in% c("poisson", "jointMultinomial")) as.data.frame(ch) else as.data.frame(ch[, 7L:10L, drop = FALSE])
+  log((df[, 1L] * df[, 4L]) / (df[, 2L] * df[, 3L]))
 }
 
 #' Classical Contingency Tables (`jaspFrequenciesNg`).
@@ -494,86 +515,26 @@ ContingencyTables <- jaspNg::jasp_analysis(
   input_mode = "single"
 ) %jasp% function(data, opts) {
   report <- jaspNg::jasp_report()
-  row_vars <- opts$rows
-  col_vars <- opts$columns
-  if (length(row_vars) == 0L || length(col_vars) == 0L) {
+  if (length(opts$rows) == 0L || length(opts$columns) == 0L) {
     report$callout("hint", "Assign both Rows and Columns to compute Contingency Tables.",
                    level = "info", title = "Contingency Tables")
     return(report)
   }
 
-  layers_parsed <- .parse_layers(opts$layers)
-  layer_vars <- unlist(lapply(layers_parsed, `[[`, "variables"), use.names = FALSE)
-  layer_vars <- layer_vars[nzchar(layer_vars)]
-  cnt_var <- opts$counts
-
-  req <- unique(c(row_vars, col_vars, layer_vars, if (nzchar(cnt_var)) cnt_var))
-  sub <- data$select(req)$to_data_frame()
-  if (nzchar(cnt_var)) {
-    sub[[cnt_var]] <- suppressWarnings(as.numeric(sub[[cnt_var]]))
-    if (any(sub[[cnt_var]] < 0, na.rm = TRUE) || any(is.infinite(sub[[cnt_var]]), na.rm = TRUE)) {
-      jaspNg::jasp_validation_error("Counts must be finite and non-negative.")
-    }
-  }
-  counts_fp <- nzchar(cnt_var) && any({
-    cv_chk <- stats::na.omit(as.numeric(sub[[cnt_var]]))
-    cv_chk[is.finite(cv_chk)] != round(cv_chk[is.finite(cv_chk)])
-  })
-  layer_disps <- vapply(layer_vars, function(v) .disp(data, v), character(1L))
-  layer_keys  <- if (length(layer_vars) > 0L) paste0("lay_", seq_along(layer_vars)) else character(0)
-
-  add_layer_cols <- function(cols) {
-    for (li in seq_along(layer_disps)) {
-      cols[[length(cols) + 1L]] <- jaspNg::jasp_col(layer_keys[li], layer_disps[li], "string")
-    }
-    cols
-  }
-  fill_layer_row <- function(r, st) {
-    for (li in seq_along(layer_disps)) r[[layer_keys[li]]] <- st$layer_vals[[li]]
-    r
-  }
-
+  prep <- .ct_prepare_inputs(data, opts, check_int_max = FALSE)
   pair_idx <- 0L
-  for (rv in row_vars) {
-    for (cv in col_vars) {
+  for (rv in opts$rows) {
+    for (cv in opts$columns) {
       pair_idx <- pair_idx + 1L
-      r_disp <- .disp(data, rv)
-      c_disp <- .disp(data, cv)
-      tag <- jaspNg::jasp_safe_slug_id(as.character(pair_idx), paste0(r_disp, "_", c_disp))
-
-      pair_cols <- unique(c(rv, cv, layer_vars, if (nzchar(cnt_var)) cnt_var))
-      ok <- rep(TRUE, nrow(sub))
-      for (pc in pair_cols) ok <- ok & !is.na(sub[[pc]])
-      sub_p <- sub[ok, pair_cols, drop = FALSE]
-      if (nrow(sub_p) == 0L) {
-        jaspNg::jasp_validation_error(sprintf("No complete cases for %s x %s.", r_disp, c_disp))
-      }
-
-      st_info <- .ct_build_strata(
-        sub_p, rv, cv, cnt_var, layer_vars,
-        identical(opts$row_order, "descending"),
-        identical(opts$column_order, "descending")
-      )
-      if (length(st_info$row_lvls) < 2L || length(st_info$col_lvls) < 2L) {
-        msg <- sprintf("Both '%s' and '%s' must have at least 2 levels.", r_disp, c_disp)
-        oerrs <- list()
-        if (length(st_info$row_lvls) < 2L) {
-          oerrs[[length(oerrs) + 1L]] <- jaspNg::jasp_option_error("rows", msg, variable = r_disp, code = "min_levels")
-        }
-        if (length(st_info$col_lvls) < 2L) {
-          oerrs[[length(oerrs) + 1L]] <- jaspNg::jasp_option_error("columns", msg, variable = c_disp, code = "min_levels")
-        }
-        jaspNg::jasp_validation_error(msg, option_errors = oerrs)
-      }
+      pair <- .ct_prepare_pair(data, prep, rv, cv, pair_idx, opts)
+      r_disp <- pair$r_disp; c_disp <- pair$c_disp; tag <- pair$tag; st_info <- pair$st_info
 
       # 1. Main table
-      .ct_emit_main_table(report, paste0("main_", tag), st_info, r_disp, c_disp, layer_disps, counts_fp, opts)
+      .ct_emit_main_table(report, paste0("main_", tag), st_info, r_disp, c_disp, prep, opts)
 
       chi_cache <- vector("list", length(st_info$strata))
       get_chi_res <- function(si, mat) {
-        if (is.null(chi_cache[[si]])) {
-          chi_cache[[si]] <<- .ct_chisq_step(mat)
-        }
+        if (is.null(chi_cache[[si]])) chi_cache[[si]] <<- .ct_chisq_step(mat)
         chi_cache[[si]]
       }
 
@@ -581,7 +542,7 @@ ContingencyTables <- jaspNg::jasp_analysis(
       if (isTRUE(opts$chi_squared) || isTRUE(opts$chi_squared_continuity_correction) ||
           isTRUE(opts$mc_nemar_chi_squared) || isTRUE(opts$mc_nemar_chi_squared_continuity_correction) ||
           isTRUE(opts$likelihood_ratio)) {
-        cs_cols <- add_layer_cols(list(
+        cs_cols <- prep$add_layer_cols(list(
           jaspNg::jasp_col("test", "", "string"),
           jaspNg::jasp_col("value", "Value", "number"),
           jaspNg::jasp_col("df", "df", "int"),
@@ -591,12 +552,23 @@ ContingencyTables <- jaspNg::jasp_analysis(
           cs_cols[[length(cs_cols) + 1L]] <- jaspNg::jasp_col("vovk_sellke", "VS-MPR*", "number")
         }
         cs_rows <- list()
-        cs_fns <- character(0)
-        if (isTRUE(opts$vovk_sellke)) {
-          cs_fns <- c(cs_fns, "* Vovk-Sellke Maximum p-Ratio: 1/(-e p log(p)) for p <= 0.37.")
-        }
+        cs_fns <- if (isTRUE(opts$vovk_sellke)) .VS_MPR_FOOTNOTE else character(0)
         has_non2x2 <- FALSE
         has_mc_nan <- FALSE
+
+        push_cs_row <- function(st, label, val, dfv, pv) {
+          rr <- prep$fill_layer_row(list(
+            test  = label,
+            value = jaspNg::jasp_cell_num(val),
+            df    = jaspNg::jasp_cell_int(dfv),
+            p     = jaspNg::jasp_cell_num(pv)
+          ), st)
+          if (isTRUE(opts$vovk_sellke)) {
+            rr$vovk_sellke <- if (!is.null(pv)) jaspNg::jasp_cell_num(jaspStatsNg::js_vovk_sellke_mpr(pv)) else NULL
+          }
+          cs_rows[[length(cs_rows) + 1L]] <<- rr
+        }
+
         for (si in seq_along(st_info$strata)) {
           st <- st_info$strata[[si]]
           res <- get_chi_res(si, st$mat)
@@ -604,60 +576,40 @@ ContingencyTables <- jaspNg::jasp_analysis(
           if (!is_2x2) has_non2x2 <- TRUE
 
           if (isTRUE(opts$chi_squared)) {
-            val <- if (!is.null(res$chi)) unname(as.numeric(res$chi$statistic)) else NaN
-            dfv <- if (!is.null(res$chi)) unname(as.integer(res$chi$parameter)) else NULL
-            pv  <- if (!is.null(res$chi)) unname(as.numeric(res$chi$p.value)) else NULL
-            rr <- fill_layer_row(list(test = "\u03a7\u00b2", value = val, df = dfv, p = pv), st)
-            if (isTRUE(opts$vovk_sellke)) rr$vovk_sellke <- if (!is.null(pv)) jaspStatsNg::js_vovk_sellke_mpr(pv) else NULL
-            cs_rows[[length(cs_rows) + 1L]] <- rr
+            push_cs_row(st, "\u03a7\u00b2",
+                        if (!is.null(res$chi)) unname(as.numeric(res$chi$statistic)) else NaN,
+                        if (!is.null(res$chi)) unname(res$chi$parameter) else NULL,
+                        if (!is.null(res$chi)) unname(as.numeric(res$chi$p.value)) else NULL)
           }
           if (isTRUE(opts$chi_squared_continuity_correction)) {
-            val <- if (!is.null(res$chi_cc)) unname(as.numeric(res$chi_cc$statistic)) else NULL
-            dfv <- if (!is.null(res$chi_cc)) unname(as.integer(res$chi_cc$parameter)) else NULL
-            pv  <- if (!is.null(res$chi_cc)) unname(as.numeric(res$chi_cc$p.value)) else NULL
-            rr <- fill_layer_row(list(test = "\u03a7\u00b2 continuity correction", value = val, df = dfv, p = pv), st)
-            if (isTRUE(opts$vovk_sellke)) rr$vovk_sellke <- if (!is.null(pv)) jaspStatsNg::js_vovk_sellke_mpr(pv) else NULL
-            cs_rows[[length(cs_rows) + 1L]] <- rr
+            push_cs_row(st, "\u03a7\u00b2 continuity correction",
+                        if (!is.null(res$chi_cc)) unname(as.numeric(res$chi_cc$statistic)) else NULL,
+                        if (!is.null(res$chi_cc)) unname(res$chi_cc$parameter) else NULL,
+                        if (!is.null(res$chi_cc)) unname(as.numeric(res$chi_cc$p.value)) else NULL)
           }
           if (isTRUE(opts$mc_nemar_chi_squared)) {
-            if (is_2x2) {
-              mc_ok <- !is.null(res$mcnemar) && is.finite(unname(as.numeric(res$mcnemar$statistic)))
-              if (!mc_ok) has_mc_nan <- TRUE
-              val <- if (mc_ok) unname(as.numeric(res$mcnemar$statistic)) else NaN
-              dfv <- if (mc_ok) unname(as.integer(res$mcnemar$parameter)) else NULL
-              pv  <- if (mc_ok) unname(as.numeric(res$mcnemar$p.value)) else NULL
-            } else {
-              val <- NULL; dfv <- NULL; pv <- NULL
-            }
-            rr <- fill_layer_row(list(test = "McNemar's \u03a7\u00b2", value = val, df = dfv, p = pv), st)
-            if (isTRUE(opts$vovk_sellke)) rr$vovk_sellke <- if (!is.null(pv)) jaspStatsNg::js_vovk_sellke_mpr(pv) else NULL
-            cs_rows[[length(cs_rows) + 1L]] <- rr
+            mc_ok <- is_2x2 && !is.null(res$mcnemar) && is.finite(unname(as.numeric(res$mcnemar$statistic)))
+            if (is_2x2 && !mc_ok) has_mc_nan <- TRUE
+            push_cs_row(st, "McNemar's \u03a7\u00b2",
+                        if (mc_ok) unname(as.numeric(res$mcnemar$statistic)) else if (is_2x2) NaN else NULL,
+                        if (mc_ok) unname(res$mcnemar$parameter) else NULL,
+                        if (mc_ok) unname(as.numeric(res$mcnemar$p.value)) else NULL)
           }
           if (isTRUE(opts$mc_nemar_chi_squared_continuity_correction)) {
-            if (is_2x2) {
-              mc_ok <- !is.null(res$mcnemar_cc) && is.finite(unname(as.numeric(res$mcnemar_cc$statistic)))
-              if (!mc_ok) has_mc_nan <- TRUE
-              val <- if (mc_ok) unname(as.numeric(res$mcnemar_cc$statistic)) else NaN
-              dfv <- if (mc_ok) unname(as.integer(res$mcnemar_cc$parameter)) else NULL
-              pv  <- if (mc_ok) unname(as.numeric(res$mcnemar_cc$p.value)) else NULL
-            } else {
-              val <- NULL; dfv <- NULL; pv <- NULL
-            }
-            rr <- fill_layer_row(list(test = "McNemar's \u03a7\u00b2 continuity correction", value = val, df = dfv, p = pv), st)
-            if (isTRUE(opts$vovk_sellke)) rr$vovk_sellke <- if (!is.null(pv)) jaspStatsNg::js_vovk_sellke_mpr(pv) else NULL
-            cs_rows[[length(cs_rows) + 1L]] <- rr
+            mc_ok <- is_2x2 && !is.null(res$mcnemar_cc) && is.finite(unname(as.numeric(res$mcnemar_cc$statistic)))
+            if (is_2x2 && !mc_ok) has_mc_nan <- TRUE
+            push_cs_row(st, "McNemar's \u03a7\u00b2 continuity correction",
+                        if (mc_ok) unname(as.numeric(res$mcnemar_cc$statistic)) else if (is_2x2) NaN else NULL,
+                        if (mc_ok) unname(res$mcnemar_cc$parameter) else NULL,
+                        if (mc_ok) unname(as.numeric(res$mcnemar_cc$p.value)) else NULL)
           }
           if (isTRUE(opts$likelihood_ratio)) {
-            val <- if (!is.null(res$assoc)) as.numeric(res$assoc$chisq_tests[1L]) else NaN
-            dfv <- if (!is.null(res$assoc)) as.integer(res$assoc$chisq_tests[3L]) else NULL
-            pv  <- if (!is.null(res$assoc)) as.numeric(res$assoc$chisq_tests[5L]) else NULL
-            rr <- fill_layer_row(list(test = "Likelihood ratio", value = val, df = dfv, p = pv), st)
-            if (isTRUE(opts$vovk_sellke)) rr$vovk_sellke <- if (!is.null(pv)) jaspStatsNg::js_vovk_sellke_mpr(pv) else NULL
-            cs_rows[[length(cs_rows) + 1L]] <- rr
+            push_cs_row(st, "Likelihood ratio",
+                        if (!is.null(res$assoc)) as.numeric(res$assoc$chisq_tests[1L]) else NaN,
+                        if (!is.null(res$assoc)) res$assoc$chisq_tests[3L] else NULL,
+                        if (!is.null(res$assoc)) as.numeric(res$assoc$chisq_tests[5L]) else NULL)
           }
-          rn <- fill_layer_row(list(test = "N", value = as.numeric(res$n), df = NULL, p = NULL), st)
-          if (isTRUE(opts$vovk_sellke)) rn$vovk_sellke <- NULL
-          cs_rows[[length(cs_rows) + 1L]] <- rn
+          push_cs_row(st, "N", as.numeric(res$n), NULL, NULL)
         }
         if (isTRUE(opts$chi_squared_continuity_correction) && has_non2x2) {
           cs_fns <- c(cs_fns, "Continuity correction is available only for 2x2 tables.")
@@ -665,9 +617,7 @@ ContingencyTables <- jaspNg::jasp_analysis(
         if ((isTRUE(opts$mc_nemar_chi_squared) || isTRUE(opts$mc_nemar_chi_squared_continuity_correction)) && has_non2x2) {
           cs_fns <- c(cs_fns, "McNemar's test is available only for 2x2 tables.")
         }
-        if (has_mc_nan) {
-          cs_fns <- c(cs_fns, "McNemar's \u03a7\u00b2 could not be calculated.")
-        }
+        if (has_mc_nan) cs_fns <- c(cs_fns, "McNemar's \u03a7\u00b2 could not be calculated.")
         report$table(paste0("chisq_", tag), sprintf("Chi-Squared Tests (%s \u00d7 %s)", r_disp, c_disp),
                      cs_cols, cs_rows, footnotes = cs_fns)
       }
@@ -678,7 +628,7 @@ ContingencyTables <- jaspNg::jasp_analysis(
         as_log <- isTRUE(opts$odds_ratio_as_log_odds)
         or_title <- if (as_log) "Log Odds Ratio" else "Odds Ratio"
         ov <- sprintf("%g%% Confidence Intervals", 100 * or_ci_lvl)
-        or_cols <- add_layer_cols(list(
+        or_cols <- prep$add_layer_cols(list(
           jaspNg::jasp_col("test", "", "string"),
           jaspNg::jasp_col("value", "Estimate", "number"),
           jaspNg::jasp_col("low", "Lower", "number", overtitle = ov),
@@ -689,23 +639,16 @@ ContingencyTables <- jaspNg::jasp_analysis(
         alt_r <- switch(opts$odds_ratio_alternative, greater = "greater", less = "less", "two.sided")
         non2x2 <- FALSE
         for (st in st_info$strata) {
-          if (!all(dim(st$mat) == 2L)) {
-            non2x2 <- TRUE
-            next
-          }
+          if (!all(dim(st$mat) == 2L)) { non2x2 <- TRUE; next }
           or_raw <- .ct_or_vcd_step(st$mat, or_ci_lvl)
           or_res <- if (as_log) or_raw else exp(or_raw)
-          or_rows[[length(or_rows) + 1L]] <- fill_layer_row(list(
+          or_rows[[length(or_rows) + 1L]] <- prep$fill_layer_row(list(
             test = or_title, value = or_res[1L], low = or_res[2L], up = or_res[3L], p = NULL
           ), st)
 
           f_raw <- .ct_fisher_step(st$mat, or_ci_lvl, alt_r)
-          f_res <- if (as_log && !is.nan(f_raw[1L])) {
-            c(log(f_raw[1L]), log(f_raw[2L]), log(f_raw[3L]), f_raw[4L])
-          } else {
-            f_raw
-          }
-          or_rows[[length(or_rows) + 1L]] <- fill_layer_row(list(
+          f_res <- if (as_log && !is.nan(f_raw[1L])) c(log(f_raw[1L]), log(f_raw[2L]), log(f_raw[3L]), f_raw[4L]) else f_raw
+          or_rows[[length(or_rows) + 1L]] <- prep$fill_layer_row(list(
             test = "Fisher's exact test", value = f_res[1L], low = f_res[2L], up = f_res[3L], p = f_res[4L]
           ), st)
         }
@@ -736,7 +679,7 @@ ContingencyTables <- jaspNg::jasp_analysis(
       # 4. Nominal measures
       if (isTRUE(opts$contingency_coefficient) || isTRUE(opts$phi_and_cramers_v) ||
           isTRUE(opts$lambda) || isTRUE(opts$uncertainty_coefficient)) {
-        nom_cols <- add_layer_cols(list(
+        nom_cols <- prep$add_layer_cols(list(
           jaspNg::jasp_col("measure", "", "string"),
           jaspNg::jasp_col("value", "Value", "number")
         ))
@@ -744,13 +687,9 @@ ContingencyTables <- jaspNg::jasp_analysis(
         for (si in seq_along(st_info$strata)) {
           st <- st_info$strata[[si]]
           m <- st$mat
-          assoc <- if (isTRUE(opts$contingency_coefficient) || isTRUE(opts$phi_and_cramers_v)) {
-            get_chi_res(si, m)$assoc
-          } else {
-            NULL
-          }
+          assoc <- if (isTRUE(opts$contingency_coefficient) || isTRUE(opts$phi_and_cramers_v)) get_chi_res(si, m)$assoc else NULL
           if (isTRUE(opts$contingency_coefficient)) {
-            nom_rows[[length(nom_rows) + 1L]] <- fill_layer_row(list(
+            nom_rows[[length(nom_rows) + 1L]] <- prep$fill_layer_row(list(
               measure = "Contingency coefficient",
               value = if (!is.null(assoc)) as.numeric(assoc$contingency) else NaN
             ), st)
@@ -758,39 +697,37 @@ ContingencyTables <- jaspNg::jasp_analysis(
           if (isTRUE(opts$phi_and_cramers_v)) {
             phi_v <- if (!is.null(assoc) && !is.na(assoc$phi)) {
               det2 <- if (all(dim(m) == 2L)) m[1L, 1L] * m[2L, 2L] - m[1L, 2L] * m[2L, 1L] else 1
-              sgn <- if (is.finite(det2) && det2 < 0) -1 else 1
-              sgn * as.numeric(assoc$phi)
+              (if (is.finite(det2) && det2 < 0) -1 else 1) * as.numeric(assoc$phi)
             } else NaN
-            cram_v <- if (!is.null(assoc)) as.numeric(assoc$cramer) else NaN
-            nom_rows[[length(nom_rows) + 1L]] <- fill_layer_row(list(measure = "Phi-coefficient", value = phi_v), st)
-            nom_rows[[length(nom_rows) + 1L]] <- fill_layer_row(list(measure = "Cramer's V", value = cram_v), st)
+            nom_rows[[length(nom_rows) + 1L]] <- prep$fill_layer_row(list(measure = "Phi-coefficient", value = phi_v), st)
+            nom_rows[[length(nom_rows) + 1L]] <- prep$fill_layer_row(list(
+              measure = "Cramer's V",
+              value = if (!is.null(assoc)) as.numeric(assoc$cramer) else NaN
+            ), st)
           }
           if (isTRUE(opts$lambda)) {
             n <- sum(m); cs <- colSums(m); rs <- rowSums(m)
             rmax <- apply(m, 1L, max); cmax <- apply(m, 2L, max)
             lr <- if (is.finite(n) && (n - max(cs)) > 0) (sum(rmax) - max(cs)) / (n - max(cs)) else NaN
             lc <- if (is.finite(n) && (n - max(rs)) > 0) (sum(cmax) - max(rs)) / (n - max(rs)) else NaN
-            ls <- 0.5 * (lr + lc)
-            nom_rows[[length(nom_rows) + 1L]] <- fill_layer_row(list(measure = "Lambda (rows)", value = lr), st)
-            nom_rows[[length(nom_rows) + 1L]] <- fill_layer_row(list(measure = "Lambda (columns)", value = lc), st)
-            nom_rows[[length(nom_rows) + 1L]] <- fill_layer_row(list(measure = "Lambda (symmetric)", value = ls), st)
+            nom_rows[[length(nom_rows) + 1L]] <- prep$fill_layer_row(list(measure = "Lambda (rows)", value = lr), st)
+            nom_rows[[length(nom_rows) + 1L]] <- prep$fill_layer_row(list(measure = "Lambda (columns)", value = lc), st)
+            nom_rows[[length(nom_rows) + 1L]] <- prep$fill_layer_row(list(measure = "Lambda (symmetric)", value = 0.5 * (lr + lc)), st)
           }
           if (isTRUE(opts$uncertainty_coefficient)) {
             n <- sum(m)
             if (!is.finite(n) || n <= 0) {
               ur <- NaN; uc <- NaN; us <- NaN
             } else {
-              p_rc <- m / n; p_r <- rowSums(m) / n; p_c <- colSums(m) / n
               ent <- function(p) { p <- p[is.finite(p) & p > 0]; if (length(p) == 0L) 0 else -sum(p * log(p)) }
-              hr <- ent(p_r); hc <- ent(p_c); hrc <- ent(p_rc)
-              mi <- hr + hc - hrc
+              hr <- ent(rowSums(m) / n); hc <- ent(colSums(m) / n); mi <- hr + hc - ent(m / n)
               ur <- if (is.finite(hr) && hr > 0) mi / hr else NaN
               uc <- if (is.finite(hc) && hc > 0) mi / hc else NaN
               us <- if (is.finite(hr + hc) && (hr + hc) > 0) 2 * mi / (hr + hc) else NaN
             }
-            nom_rows[[length(nom_rows) + 1L]] <- fill_layer_row(list(measure = "Uncertainty coefficient (rows)", value = ur), st)
-            nom_rows[[length(nom_rows) + 1L]] <- fill_layer_row(list(measure = "Uncertainty coefficient (columns)", value = uc), st)
-            nom_rows[[length(nom_rows) + 1L]] <- fill_layer_row(list(measure = "Uncertainty coefficient (symmetric)", value = us), st)
+            nom_rows[[length(nom_rows) + 1L]] <- prep$fill_layer_row(list(measure = "Uncertainty coefficient (rows)", value = ur), st)
+            nom_rows[[length(nom_rows) + 1L]] <- prep$fill_layer_row(list(measure = "Uncertainty coefficient (columns)", value = uc), st)
+            nom_rows[[length(nom_rows) + 1L]] <- prep$fill_layer_row(list(measure = "Uncertainty coefficient (symmetric)", value = us), st)
           }
         }
         report$table(paste0("nominal_", tag), sprintf("Nominal (%s \u00d7 %s)", r_disp, c_disp), nom_cols, nom_rows)
@@ -798,7 +735,7 @@ ContingencyTables <- jaspNg::jasp_analysis(
 
       # 5. Ordinal Gamma
       if (isTRUE(opts$gamma)) {
-        g_cols <- add_layer_cols(list(
+        g_cols <- prep$add_layer_cols(list(
           jaspNg::jasp_col("gamma", "Gamma", "number"),
           jaspNg::jasp_col("se", "Standard Error", "number"),
           jaspNg::jasp_col("low", "Lower", "number", overtitle = "95% Confidence Intervals"),
@@ -806,14 +743,14 @@ ContingencyTables <- jaspNg::jasp_analysis(
         ))
         g_rows <- lapply(st_info$strata, function(st) {
           gk <- .ct_gamma_step(st$mat)
-          fill_layer_row(list(gamma = gk$gamma, se = gk$sigma, low = gk$ci[1L], up = gk$ci[2L]), st)
+          prep$fill_layer_row(list(gamma = gk$gamma, se = gk$sigma, low = gk$ci[1L], up = gk$ci[2L]), st)
         })
         report$table(paste0("gamma_", tag), sprintf("Ordinal Gamma (%s \u00d7 %s)", r_disp, c_disp), g_cols, g_rows)
       }
 
       # 6. Kendall's Tau-b & Tau-c
       if (isTRUE(opts$kendalls_tau_b) || isTRUE(opts$kendalls_tau_c)) {
-        kt_cols <- add_layer_cols(list(
+        kt_cols <- prep$add_layer_cols(list(
           jaspNg::jasp_col("measure", "", "string"),
           jaspNg::jasp_col("value", "Value", "number"),
           jaspNg::jasp_col("z", "Z", "number"),
@@ -827,10 +764,13 @@ ContingencyTables <- jaspNg::jasp_analysis(
           m <- st$mat
           if (isTRUE(opts$kendalls_tau_b)) {
             kt <- .ct_kendall_b_step(m)
-            val <- if (!is.null(kt)) kt$estimate else NaN
-            zv  <- if (!is.null(kt)) kt$statistic else NaN
-            pv  <- if (!is.null(kt)) kt$p.value else NaN
-            rr <- fill_layer_row(list(measure = "Kendall's Tau-b", value = val, z = zv, p = pv), st)
+            pv <- if (!is.null(kt)) kt$p.value else NaN
+            rr <- prep$fill_layer_row(list(
+              measure = "Kendall's Tau-b",
+              value   = if (!is.null(kt)) kt$estimate else NaN,
+              z       = if (!is.null(kt)) kt$statistic else NaN,
+              p       = pv
+            ), st)
             if (isTRUE(opts$vovk_sellke)) rr$vovk_sellke <- jaspStatsNg::js_vovk_sellke_mpr(pv)
             kt_rows[[length(kt_rows) + 1L]] <- rr
           }
@@ -838,7 +778,7 @@ ContingencyTables <- jaspNg::jasp_analysis(
             gk <- .ct_gamma_step(m)
             n <- sum(m); mk <- min(nrow(m), ncol(m))
             tc <- if (n > 0 && mk > 1) 2 * mk * (gk$C - gk$D) / (n^2 * (mk - 1)) else NaN
-            rr <- fill_layer_row(list(measure = "Kendall's Tau-c", value = tc, z = NULL, p = NULL), st)
+            rr <- prep$fill_layer_row(list(measure = "Kendall's Tau-c", value = tc, z = NULL, p = NULL), st)
             if (isTRUE(opts$vovk_sellke)) rr$vovk_sellke <- NULL
             kt_rows[[length(kt_rows) + 1L]] <- rr
           }
@@ -848,53 +788,51 @@ ContingencyTables <- jaspNg::jasp_analysis(
 
       # 7. Somers' d
       if (isTRUE(opts$somers_d)) {
-        sd_cols <- add_layer_cols(list(
+        sd_cols <- prep$add_layer_cols(list(
           jaspNg::jasp_col("direction", "", "string"),
           jaspNg::jasp_col("value", "Value", "number")
         ))
         sd_rows <- list()
         for (st in st_info$strata) {
-          m <- st$mat
-          gk <- .ct_gamma_step(m)
-          n <- sum(m); rs <- rowSums(m); cs <- colSums(m)
-          dr <- n^2 - sum(rs^2); dc <- n^2 - sum(cs^2)
-          d_col_dep <- if (dr > 0) 2 * (gk$C - gk$D) / dr else NaN
-          d_row_dep <- if (dc > 0) 2 * (gk$C - gk$D) / dc else NaN
-          d_sym     <- if ((dr + dc) > 0) 4 * (gk$C - gk$D) / (dr + dc) else NaN
-          sd_rows[[length(sd_rows) + 1L]] <- fill_layer_row(list(direction = "Symmetric", value = d_sym), st)
-          sd_rows[[length(sd_rows) + 1L]] <- fill_layer_row(list(direction = paste(r_disp, "dependent"), value = d_row_dep), st)
-          sd_rows[[length(sd_rows) + 1L]] <- fill_layer_row(list(direction = paste(c_disp, "dependent"), value = d_col_dep), st)
+          m <- st$mat; gk <- .ct_gamma_step(m)
+          n <- sum(m); dr <- n^2 - sum(rowSums(m)^2); dc <- n^2 - sum(colSums(m)^2)
+          sd_rows[[length(sd_rows) + 1L]] <- prep$fill_layer_row(list(
+            direction = "Symmetric", value = if ((dr + dc) > 0) 4 * (gk$C - gk$D) / (dr + dc) else NaN
+          ), st)
+          sd_rows[[length(sd_rows) + 1L]] <- prep$fill_layer_row(list(
+            direction = paste(r_disp, "dependent"), value = if (dc > 0) 2 * (gk$C - gk$D) / dc else NaN
+          ), st)
+          sd_rows[[length(sd_rows) + 1L]] <- prep$fill_layer_row(list(
+            direction = paste(c_disp, "dependent"), value = if (dr > 0) 2 * (gk$C - gk$D) / dr else NaN
+          ), st)
         }
         report$table(paste0("somersd_", tag), sprintf("Somers' d (%s \u00d7 %s)", r_disp, c_disp), sd_cols, sd_rows)
       }
 
       # 8. Nominal by interval Eta
       if (isTRUE(opts$by_interval_eta)) {
-        eta_cols <- add_layer_cols(list(
+        eta_cols <- prep$add_layer_cols(list(
           jaspNg::jasp_col("direction", "", "string"),
           jaspNg::jasp_col("value", "Eta", "number")
         ))
+        eta_fn <- function(num_v, grp_v) {
+          if (length(num_v) < 2L || stats::var(num_v) == 0) return(NaN)
+          ss <- summary(stats::aov(num_v ~ factor(grp_v)))[[1L]][["Sum Sq"]]
+          sqrt(ss[1L] / sum(ss))
+        }
         eta_rows <- list()
         for (st in st_info$strata) {
           cd <- as.data.frame(stats::ftable(st$mat))
-          x_r <- rep(seq_len(nrow(st$mat)), times = colSums(t(st$mat)))
-          # Exact ANOVA R^2 on numeric indices
           v1 <- rep(as.numeric(cd[, 1L]), times = cd$Freq)
           v2 <- rep(as.numeric(cd[, 2L]), times = cd$Freq)
-          eta_fn <- function(num_v, grp_v) {
-            if (length(num_v) < 2L || stats::var(num_v) == 0) return(NaN)
-            fit <- stats::aov(num_v ~ factor(grp_v))
-            ss <- summary(fit)[[1L]][["Sum Sq"]]
-            sqrt(ss[1L] / sum(ss))
-          }
-          eta_rows[[length(eta_rows) + 1L]] <- fill_layer_row(list(direction = paste(r_disp, "dependent"), value = eta_fn(v1, v2)), st)
-          eta_rows[[length(eta_rows) + 1L]] <- fill_layer_row(list(direction = paste(c_disp, "dependent"), value = eta_fn(v2, v1)), st)
+          eta_rows[[length(eta_rows) + 1L]] <- prep$fill_layer_row(list(direction = paste(r_disp, "dependent"), value = eta_fn(v1, v2)), st)
+          eta_rows[[length(eta_rows) + 1L]] <- prep$fill_layer_row(list(direction = paste(c_disp, "dependent"), value = eta_fn(v2, v1)), st)
         }
         report$table(paste0("eta_", tag), sprintf("Directional Measures (%s \u00d7 %s)", r_disp, c_disp), eta_cols, eta_rows)
       }
 
       # 9. Cochran's and Mantel-Haenszel (when layers exist and 2x2)
-      if (isTRUE(opts$cochran_and_mantel) && length(layer_vars) > 0L) {
+      if (isTRUE(opts$cochran_and_mantel) && length(prep$layer_vars) > 0L) {
         layer_only <- Filter(function(st) !any(unlist(st$layer_vals) == "Total"), st_info$strata)
         if (length(layer_only) >= 2L && all(dim(layer_only[[1L]]$mat) == 2L)) {
           arr <- array(0, dim = c(2L, 2L, length(layer_only)))
@@ -907,12 +845,7 @@ ContingencyTables <- jaspNg::jasp_analysis(
               jaspNg::jasp_col("df", "df", "int"),
               jaspNg::jasp_col("p", "p", "pvalue")
             )
-            mh_rows <- list(list(
-              test  = "Mantel-Haenszel",
-              value = mh$statistic,
-              df    = mh$parameter,
-              p     = mh$p.value
-            ))
+            mh_rows <- list(list(test = "Mantel-Haenszel", value = mh$statistic, df = mh$parameter, p = mh$p.value))
             report$table(paste0("mantel_", tag), sprintf("Mantel-Haenszel (%s \u00d7 %s)", r_disp, c_disp), mh_cols, mh_rows)
           }
         }
@@ -931,53 +864,16 @@ ContingencyTablesBayesian <- jaspNg::jasp_analysis(
   input_mode = "single"
 ) %jasp% function(data, opts) {
   report <- jaspNg::jasp_report()
-  row_vars <- opts$rows
-  col_vars <- opts$columns
-  if (length(row_vars) == 0L || length(col_vars) == 0L) {
+  if (length(opts$rows) == 0L || length(opts$columns) == 0L) {
     report$callout("hint", "Assign both Rows and Columns to compute Bayesian Contingency Tables.",
                    level = "info", title = "Bayesian Contingency Tables")
     return(report)
   }
 
-  layers_parsed <- .parse_layers(opts$layers)
-  layer_vars <- unlist(lapply(layers_parsed, `[[`, "variables"), use.names = FALSE)
-  layer_vars <- layer_vars[nzchar(layer_vars)]
-  cnt_var <- opts$counts
-
-  req <- unique(c(row_vars, col_vars, layer_vars, if (nzchar(cnt_var)) cnt_var))
-  sub <- data$select(req)$to_data_frame()
-  if (nzchar(cnt_var)) {
-    sub[[cnt_var]] <- suppressWarnings(as.numeric(sub[[cnt_var]]))
-    if (any(sub[[cnt_var]] < 0, na.rm = TRUE) || any(is.infinite(sub[[cnt_var]]), na.rm = TRUE)) {
-      jaspNg::jasp_validation_error("Counts must be finite and non-negative.")
-    }
-    if (any(sub[[cnt_var]] > .Machine$integer.max, na.rm = TRUE) || sum(sub[[cnt_var]], na.rm = TRUE) > .Machine$integer.max) {
-      jaspNg::jasp_validation_error("Counts exceed maximum supported integer value for Bayesian Contingency Tables.")
-    }
-  }
-  counts_fp <- nzchar(cnt_var) && any({
-    cv_chk <- stats::na.omit(as.numeric(sub[[cnt_var]]))
-    cv_chk[is.finite(cv_chk)] != round(cv_chk[is.finite(cv_chk)])
-  })
-  layer_disps <- vapply(layer_vars, function(v) .disp(data, v), character(1L))
-  layer_keys  <- if (length(layer_vars) > 0L) paste0("lay_", seq_along(layer_vars)) else character(0)
-
-  add_layer_cols <- function(cols) {
-    for (li in seq_along(layer_disps)) {
-      cols[[length(cols) + 1L]] <- jaspNg::jasp_col(layer_keys[li], layer_disps[li], "string")
-    }
-    cols
-  }
-  fill_layer_row <- function(r, st) {
-    for (li in seq_along(layer_disps)) r[[layer_keys[li]]] <- st$layer_vals[[li]]
-    r
-  }
-
+  prep <- .ct_prepare_inputs(data, opts, check_int_max = TRUE)
   bf_type <- opts$bayes_factor_type
-  bf_sym <- .bf_col_label(bf_type, opts$alternative)
-  hyp_jg <- if (identical(opts$alternative, "greater")) "greater"
-            else if (identical(opts$alternative, "less")) "less"
-            else "two-sided"
+  bf_sym <- jaspBayesNg::jb_bf_header(bf_type, opts$alternative)
+  hyp_jg <- jaspBayesNg::jb_normalize_hypothesis(opts$alternative)
   samp_lbl <- switch(opts$sampling_model,
     poisson = "Poisson",
     jointMultinomial = "Joint multinomial",
@@ -985,59 +881,28 @@ ContingencyTablesBayesian <- jaspNg::jasp_analysis(
     independentMultinomialColumnsFixed = "Independent multinomial",
     hypergeometric = "Hypergeometric"
   )
+  seed_val <- .norm_seed(opts$set_seed, opts$seed)
 
   pair_idx <- 0L
-  for (rv in row_vars) {
-    for (cv in col_vars) {
+  for (rv in opts$rows) {
+    for (cv in opts$columns) {
       pair_idx <- pair_idx + 1L
-      r_disp <- .disp(data, rv)
-      c_disp <- .disp(data, cv)
-      tag <- jaspNg::jasp_safe_slug_id(as.character(pair_idx), paste0(r_disp, "_", c_disp))
-
-      pair_cols <- unique(c(rv, cv, layer_vars, if (nzchar(cnt_var)) cnt_var))
-      ok <- rep(TRUE, nrow(sub))
-      for (pc in pair_cols) ok <- ok & !is.na(sub[[pc]])
-      sub_p <- sub[ok, pair_cols, drop = FALSE]
-      if (nrow(sub_p) == 0L) {
-        jaspNg::jasp_validation_error(sprintf("No complete cases for %s x %s.", r_disp, c_disp))
-      }
-
-      st_info <- .ct_build_strata(
-        sub_p, rv, cv, cnt_var, layer_vars,
-        identical(opts$row_order, "descending"),
-        identical(opts$column_order, "descending")
-      )
-      if (length(st_info$row_lvls) < 2L || length(st_info$col_lvls) < 2L) {
-        msg <- sprintf("Both '%s' and '%s' must have at least 2 levels.", r_disp, c_disp)
-        oerrs <- list()
-        if (length(st_info$row_lvls) < 2L) {
-          oerrs[[length(oerrs) + 1L]] <- jaspNg::jasp_option_error("rows", msg, variable = r_disp, code = "min_levels")
-        }
-        if (length(st_info$col_lvls) < 2L) {
-          oerrs[[length(oerrs) + 1L]] <- jaspNg::jasp_option_error("columns", msg, variable = c_disp, code = "min_levels")
-        }
-        jaspNg::jasp_validation_error(msg, option_errors = oerrs)
-      }
+      pair <- .ct_prepare_pair(data, prep, rv, cv, pair_idx, opts)
+      r_disp <- pair$r_disp; c_disp <- pair$c_disp; tag <- pair$tag; st_info <- pair$st_info
 
       # 1. Main table
-      .ct_emit_main_table(report, paste0("main_", tag), st_info, r_disp, c_disp, layer_disps, counts_fp, opts)
+      .ct_emit_main_table(report, paste0("main_", tag), st_info, r_disp, c_disp, prep, opts)
 
-      # Fit BayesFactor per stratum (cached via step when seeded/deterministic)
-      seed_val <- .norm_seed(opts$set_seed, opts$seed)
+      # Fit BayesFactor per stratum (exact deterministic one-sided Beta adjustment for 2x2)
       fits <- lapply(st_info$strata, function(st) {
         fit <- .ct_bayes_fit(st$mat, opts$sampling_model, opts$prior_concentration, seed_val)
-        lbf <- fit$lbf10
-        bf10 <- fit$bf10
+        lbf <- fit$lbf10; bf10 <- fit$bf10
         if (!identical(opts$sampling_model, "hypergeometric") &&
             opts$alternative %in% c("greater", "less") &&
             all(dim(st$mat) == 2L)) {
-          # Exact deterministic one-sided posterior probability via independent Beta
-          # marginals under Gunel & Dickey (1974) prior concentration a >= 1
-          # (avoids finite MCMC zero-collapse on extreme opposing tails).
           m_cnt <- matrix(as.numeric(as.integer(round(st$mat))), nrow = 2L, ncol = 2L)
           a_pr  <- as.numeric(opts$prior_concentration)
-          n11 <- m_cnt[1L, 1L]; n12 <- m_cnt[1L, 2L]
-          n21 <- m_cnt[2L, 1L]; n22 <- m_cnt[2L, 2L]
+          n11 <- m_cnt[1L, 1L]; n12 <- m_cnt[1L, 2L]; n21 <- m_cnt[2L, 1L]; n22 <- m_cnt[2L, 2L]
           log_prop <- if (identical(opts$sampling_model, "independentMultinomialColumnsFixed")) {
             if (identical(opts$alternative, "greater")) {
               jaspBayesNg::jb_beta_gt_prob_log(n11 + a_pr, n21 + a_pr, n12 + a_pr, n22 + a_pr)
@@ -1060,48 +925,31 @@ ContingencyTablesBayesian <- jaspNg::jasp_analysis(
       })
 
       # 2. BF Table
-      bf_cols <- add_layer_cols(list(
+      bf_cols <- prep$add_layer_cols(list(
         jaspNg::jasp_col("test", "", "string"),
         jaspNg::jasp_col("value", "Value", "number")
       ))
       bf_rows <- list()
       for (si in seq_along(st_info$strata)) {
-        st <- st_info$strata[[si]]
-        ft <- fits[[si]]
-        bf_rows[[length(bf_rows) + 1L]] <- fill_layer_row(list(
+        st <- st_info$strata[[si]]; ft <- fits[[si]]
+        bf_rows[[length(bf_rows) + 1L]] <- prep$fill_layer_row(list(
           test  = paste(bf_sym, samp_lbl),
-          value = .recode_bf(ft$bf10_adj, bf_type, log_bf10 = ft$lbf10_adj)
+          value = jaspBayesNg::jb_recode_bf(ft$bf10_adj, bf_type, log_bf10 = ft$lbf10_adj)
         ), st)
-        bf_rows[[length(bf_rows) + 1L]] <- fill_layer_row(list(
-          test  = "N",
-          value = as.numeric(ft$n)
-        ), st)
+        bf_rows[[length(bf_rows) + 1L]] <- prep$fill_layer_row(list(test = "N", value = as.numeric(ft$n)), st)
       }
       bf_fns <- character(0)
       has_non2x2_bf <- any(vapply(st_info$strata, function(st) !all(dim(st$mat) == 2L), logical(1L)))
       if (has_non2x2_bf) {
-        bf_fns <- c(bf_fns, if (identical(opts$sampling_model, "hypergeometric")) {
+        bf_fns <- if (identical(opts$sampling_model, "hypergeometric")) {
           "Hypergeometric contingency tables test restricted to 2 \u00d7 2 tables."
         } else {
           "Proportion test restricted to 2 \u00d7 2 tables."
-        })
-      } else if (!identical(opts$sampling_model, "hypergeometric")) {
-        if (identical(opts$sampling_model, "independentMultinomialColumnsFixed")) {
-          gp1 <- st_info$col_lvls[1L]
-          gp2 <- st_info$col_lvls[2L]
-        } else {
-          gp1 <- st_info$row_lvls[1L]
-          gp2 <- st_info$row_lvls[2L]
         }
-        eq_txt <- switch(opts$alternative,
-          greater = "is greater than",
-          less    = "is less than",
-          "is not equal to"
-        )
-        bf_fns <- c(bf_fns, sprintf(
-          "For all tests, the alternative hypothesis specifies that group %s %s %s.",
-          gp1, eq_txt, gp2
-        ))
+      } else if (!identical(opts$sampling_model, "hypergeometric")) {
+        gp <- if (identical(opts$sampling_model, "independentMultinomialColumnsFixed")) st_info$col_lvls else st_info$row_lvls
+        eq_txt <- switch(opts$alternative, greater = "is greater than", less = "is less than", "is not equal to")
+        bf_fns <- sprintf("For all tests, the alternative hypothesis specifies that group %s %s %s.", gp[1L], eq_txt, gp[2L])
       }
       report$table(paste0("bf_", tag), sprintf("Bayesian Contingency Tables Tests (%s \u00d7 %s)", r_disp, c_disp),
                    bf_cols, bf_rows, footnotes = bf_fns)
@@ -1110,33 +958,28 @@ ContingencyTablesBayesian <- jaspNg::jasp_analysis(
       if (isTRUE(opts$odds_ratio) || isTRUE(opts$posterior_odds_ratio_plot)) {
         or_ci_lvl <- opts$odds_ratio_ci_level
         ov <- sprintf("%g%% Credible Interval", 100 * or_ci_lvl)
-        or_cols <- add_layer_cols(list(
+        or_cols <- prep$add_layer_cols(list(
           jaspNg::jasp_col("value", "Log Odds Ratio", "number"),
           jaspNg::jasp_col("low", "Lower", "number", overtitle = ov),
           jaspNg::jasp_col("up", "Upper", "number", overtitle = ov)
         ))
         or_rows <- list()
         for (si in seq_along(st_info$strata)) {
-          st <- st_info$strata[[si]]
-          ft <- fits[[si]]
+          st <- st_info$strata[[si]]; ft <- fits[[si]]
           if (!all(dim(st$mat) == 2L) || identical(opts$sampling_model, "hypergeometric")) next
           lor <- .ct_bayes_log_or_samples(ft, opts$sampling_model)
           m_lor <- mean(lor); s_lor <- stats::sd(lor)
-          lo_p <- (1 - or_ci_lvl) / 2; hi_p <- 1 - lo_p
+          probs <- c((1 - or_ci_lvl) / 2, 0.5, 1 - (1 - or_ci_lvl) / 2)
           qs <- if (identical(opts$alternative, "twoSided")) {
-            stats::qnorm(c(lo_p, 0.5, hi_p), m_lor, s_lor)
+            stats::qnorm(probs, m_lor, s_lor)
           } else if (identical(opts$alternative, "greater")) {
             ra <- stats::pnorm(0, m_lor, s_lor, lower.tail = FALSE)
-            la <- 1 - ra
-            stats::qnorm(la + ra * c(lo_p, 0.5, hi_p), m_lor, s_lor)
+            stats::qnorm((1 - ra) + ra * probs, m_lor, s_lor)
           } else {
-            la <- stats::pnorm(0, m_lor, s_lor, lower.tail = TRUE)
-            stats::qnorm(la * c(lo_p, 0.5, hi_p), m_lor, s_lor)
+            stats::qnorm(stats::pnorm(0, m_lor, s_lor, lower.tail = TRUE) * probs, m_lor, s_lor)
           }
           if (isTRUE(opts$odds_ratio)) {
-            or_rows[[length(or_rows) + 1L]] <- fill_layer_row(list(
-              value = qs[2L], low = qs[1L], up = qs[3L]
-            ), st)
+            or_rows[[length(or_rows) + 1L]] <- prep$fill_layer_row(list(value = qs[2L], low = qs[1L], up = qs[3L]), st)
           }
           if (isTRUE(opts$posterior_odds_ratio_plot) && is.finite(ft$bf10_adj)) {
             xlim <- if (identical(opts$alternative, "twoSided")) {
@@ -1154,17 +997,22 @@ ContingencyTablesBayesian <- jaspNg::jasp_analysis(
             } else {
               ifelse(xx <= 0, stats::dnorm(xx, m_lor, s_lor) / stats::pnorm(0, m_lor, s_lor, lower.tail = TRUE), 0)
             }
-            spec_or <- .plot_prior_posterior_at(
-              x = xx, prior_density = NULL, posterior_density = dens,
-              bf10 = ft$bf10_adj, log_bf10 = ft$lbf10_adj,
-              null_x = 0.0, median = qs[2L], ci_lower = qs[1L], ci_upper = qs[3L],
-              ci_level = or_ci_lvl, parameter_label = "Log Odds Ratio",
-              hypothesis = hyp_jg, bf_type = bf_type,
-              show_pizza = isTRUE(opts$posterior_odds_ratio_plot_additional_info),
-              show_savage_dickey = FALSE,
-              show_cri = TRUE,
-              median_prefix = "median Log OR",
-              width = opts$plot_width, height = opts$plot_height
+            spec_or <- .plot_posterior_with_bf_header(
+              x               = xx,
+              density         = dens,
+              bf10            = ft$bf10_adj,
+              log_bf10        = ft$lbf10_adj,
+              median          = qs[2L],
+              ci_lower        = qs[1L],
+              ci_upper        = qs[3L],
+              ci_level        = or_ci_lvl,
+              parameter_label = "Log Odds Ratio",
+              hypothesis      = hyp_jg,
+              bf_type         = bf_type,
+              show_pizza      = isTRUE(opts$posterior_odds_ratio_plot_additional_info),
+              median_prefix   = "median Log OR",
+              width           = opts$plot_width,
+              height          = opts$plot_height
             )
             report$plot(paste0("plots/log_or_", tag, "_", si),
                         sprintf("Log Odds Ratio \u2014 %s \u00d7 %s", r_disp, c_disp),
@@ -1172,8 +1020,7 @@ ContingencyTablesBayesian <- jaspNg::jasp_analysis(
           }
         }
         if (isTRUE(opts$odds_ratio) && length(or_rows) > 0L) {
-          report$table(paste0("log_odds_", tag), sprintf("Log Odds Ratio (%s \u00d7 %s)", r_disp, c_disp),
-                       or_cols, or_rows)
+          report$table(paste0("log_odds_", tag), sprintf("Log Odds Ratio (%s \u00d7 %s)", r_disp, c_disp), or_cols, or_rows)
         }
       }
 
@@ -1181,30 +1028,38 @@ ContingencyTablesBayesian <- jaspNg::jasp_analysis(
       if ((isTRUE(opts$cramers_v) || isTRUE(opts$cramers_v_plot)) && !identical(opts$sampling_model, "hypergeometric")) {
         cv_ci_lvl <- opts$cramers_v_ci_level
         ov <- sprintf("%g%% Credible Interval", 100 * cv_ci_lvl)
-        cv_cols <- add_layer_cols(list(
+        cv_cols <- prep$add_layer_cols(list(
           jaspNg::jasp_col("value", "Cramer's V", "number"),
           jaspNg::jasp_col("low", "Lower", "number", overtitle = ov),
           jaspNg::jasp_col("up", "Upper", "number", overtitle = ov)
         ))
         cv_rows <- list()
         for (si in seq_along(st_info$strata)) {
-          st <- st_info$strata[[si]]
-          ft <- fits[[si]]
+          st <- st_info$strata[[si]]; ft <- fits[[si]]
           cvs <- .ct_bayes_cramers_v_step(ft, opts$sampling_model)
           if (is.null(cvs)) next
-          lo_p <- (1 - cv_ci_lvl) / 2
-          med_v <- stats::median(cvs, na.rm = TRUE)
-          lo_v  <- unname(stats::quantile(cvs, probs = lo_p, na.rm = TRUE))
-          hi_v  <- unname(stats::quantile(cvs, probs = 1 - lo_p, na.rm = TRUE))
+          cv_sm <- jaspBayesNg::jb_summarize_posterior_draws(cvs, ci_level = cv_ci_lvl, interval = "equal_tailed")
           if (isTRUE(opts$cramers_v)) {
-            cv_rows[[length(cv_rows) + 1L]] <- fill_layer_row(list(value = med_v, low = lo_v, up = hi_v), st)
+            cv_rows[[length(cv_rows) + 1L]] <- prep$fill_layer_row(list(
+              value = cv_sm$median, low = cv_sm$lower, up = cv_sm$upper
+            ), st)
           }
           if (isTRUE(opts$cramers_v_plot)) {
             kd <- stats::density(cvs[is.finite(cvs)], from = 0, to = 1, n = 200L)
-            spec_cv <- .plot_single_density(
-              x = kd$x, density = kd$y, x_label = "Cramer's V", curve_label = "Posterior",
-              median = med_v, ci_lower = lo_v, ci_upper = hi_v, ci_level = cv_ci_lvl,
-              width = opts$plot_width, height = opts$plot_height
+            spec_cv <- jaspGraphsNg::jg_marginal_posterior(
+              x               = kd$x,
+              density         = kd$y,
+              point_estimate  = cv_sm$median,
+              point_label     = "Posterior Median",
+              ci_lower        = cv_sm$lower,
+              ci_upper        = cv_sm$upper,
+              ci_level        = cv_ci_lvl,
+              zero_line       = FALSE,
+              parameter_label = "Cramer's V",
+              y_label         = "Posterior Density",
+              x_domain        = c(0.0, 1.0),
+              width           = opts$plot_width,
+              height          = opts$plot_height
             )
             report$plot(paste0("plots/cramers_v_", tag, "_", si),
                         sprintf("Cramer's V \u2014 %s \u00d7 %s", r_disp, c_disp),
@@ -1212,8 +1067,7 @@ ContingencyTablesBayesian <- jaspNg::jasp_analysis(
           }
         }
         if (isTRUE(opts$cramers_v) && length(cv_rows) > 0L) {
-          report$table(paste0("cramers_v_", tag), sprintf("Cramer's V (%s \u00d7 %s)", r_disp, c_disp),
-                       cv_cols, cv_rows)
+          report$table(paste0("cramers_v_", tag), sprintf("Cramer's V (%s \u00d7 %s)", r_disp, c_disp), cv_cols, cv_rows)
         }
       }
     }
