@@ -987,3 +987,36 @@ test_that("Stratified 2x2 Poisson ContingencyTablesBayesian prepends layer colum
     c("North", "South", "Total")
   )
 })
+
+test_that("Wave 7 P1: ABTest robustness heatmap matches log10(BF) units and OR prior reaches (0, 0)", {
+  df_ab <- data.frame(y1 = c(10, 22), n1 = c(30, 60), y2 = c(18, 38), n2 = c(30, 60))
+  r_ab <- jaspNg::jasp_test_run(
+    jaspFrequenciesNg::ABTestBayesian, df_ab,
+    list(
+      y1 = "y1", n1 = "n1", y2 = "y2", n2 = "n2",
+      normalPriorMean = -0.2, normalPriorSd = 0.8,
+      samples = 300L, setSeed = TRUE, seed = 2L,
+      bfRobustnessPlot = TRUE, bfRobustnessPlotType = "BF10",
+      bfRobustnessPlotStepsPriorMean = 3L, bfRobustnessPlotStepsPriorSd = 3L,
+      bfRobustnessPlotLowerPriorMean = -0.5, bfRobustnessPlotUpperPriorMean = 0.5,
+      bfRobustnessPlotLowerPriorSd = 0.2, bfRobustnessPlotUpperPriorSd = 1.0,
+      priorPlot = TRUE, priorPlotType = "oddsRatio"
+    )
+  )
+  jaspNg::expect_valid_document(r_ab$document)
+
+  rob_sp <- r_ab$plot("plots/robustness")$spec
+  expect_identical(rob_sp$layer[[1L]]$encoding$color$title, "log\u2081\u2080(BF10)")
+  expect_gte(rob_sp$layer[[1L]]$encoding$color$legend$titlePadding, 8)
+  expect_null(rob_sp$layer[[2L]]$encoding$color$scale)
+  rob_df <- rob_sp$layer[[1L]]$data$values
+  expect_identical(as.character(rob_df$text), sprintf("%.2f", as.numeric(rob_df$plot_val)))
+  expect_true(all(as.character(rob_df$text_color) %in% c("#ffffff", "#0f172a")))
+
+  pr_sp <- r_ab$plot("plots/prior")$spec
+  expect_equal(length(pr_sp$layer), 2L)
+  pr_df <- pr_sp$layer[[1L]]$data$values
+  expect_equal(as.numeric(pr_df$x[1L]), 0.0)
+  expect_equal(as.numeric(pr_df$density[1L]), 0.0)
+  expect_equal(as.numeric(pr_sp$layer[[1L]]$encoding$x$scale$domain), c(0.0, 5.0))
+})

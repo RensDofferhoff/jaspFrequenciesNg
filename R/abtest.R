@@ -334,10 +334,10 @@ ABTestBayesian <- jaspNg::jasp_analysis(
       "BF-0" = "bfminus0", "BF0-" = "bfminus0"
     )
     lbf_vals <- rob[[bf_key]]
-    bf_vals <- jaspBayesNg::jb_safe_exp(if (bftype %in% c("BF01", "BF0+", "BF0-")) -lbf_vals else lbf_vals)
-    spec_rob <- jaspBayesNg::jb_plot_ab_robustness_heatmap(
-      mu_grid = rob$mu, sigma_grid = rob$sigma, bf_mat = bf_vals, bf_label = bftype,
-      width = opts$plot_width, height = opts$plot_height
+    lbf_signed <- if (bftype %in% c("BF01", "BF0+", "BF0-")) -lbf_vals else lbf_vals
+    spec_rob <- .plot_ab_robustness_heatmap(
+      mu_vals = rob$mu, sigma_vals = rob$sigma, log_bf_vals = lbf_signed,
+      bf_label = bftype, width = opts$plot_width, height = opts$plot_height
     )
     report$plot("plots/robustness", "Bayes Factor Robustness Check", spec_rob,
                 width = opts$plot_width, height = opts$plot_height)
@@ -359,12 +359,34 @@ ABTestBayesian <- jaspNg::jasp_analysis(
           width = opts$plot_width, height = opts$plot_height,
           curve_names = c("p1 Prior", "p2 Prior")
         )
+      } else if (identical(what, "or")) {
+        mu_f <- as.numeric(prior_par$mu_psi)
+        sg_f <- as.numeric(prior_par$sigma_psi)
+        q_hi <- min(100.0, as.numeric(qprior_fn(p = 0.98, prior_par = prior_par, what = "or", hypothesis = "H1")))
+        brks_hi <- jaspGraphsNg::jg_pretty_breaks(0.0, max(q_hi, 1e-3))
+        x_hi <- if (length(brks_hi) > 0L) max(brks_hi) else max(q_hi, 1.0)
+        q_lo <- exp(mu_f - 3.8 * sg_f)
+        x_lo <- if (q_lo <= 0.15 * x_hi) {
+          0.0
+        } else {
+          brks_lo <- jaspGraphsNg::jg_pretty_breaks(q_lo, x_hi)
+          max(0.0, if (length(brks_lo) > 0L) min(brks_lo) else q_lo)
+        }
+        mode_x <- exp(mu_f - sg_f^2)
+        left_span <- min(x_hi, max(2.0 * mode_x, 0.20 * x_hi))
+        xx <- sort(unique(c(
+          seq(x_lo, max(x_lo, left_span), length.out = 120L),
+          seq(x_lo, x_hi, length.out = 360L)
+        )))
+        pr_y <- dprior_fn(x1 = xx, x2 = NULL, prior_par = prior_par, what = "or", hypothesis = "H1")
+        pr_y[!is.finite(pr_y)] <- 0.0
+        .plot_ab_prior_density(
+          x_grid = xx, y_grid = pr_y, x_label = "Odds Ratio",
+          x_domain = c(x_lo, x_hi), width = opts$plot_width, height = opts$plot_height
+        )
       } else {
         xx <- if (identical(what, "logor")) {
           seq(prior_par$mu_psi - 3.5 * prior_par$sigma_psi, prior_par$mu_psi + 3.5 * prior_par$sigma_psi, length.out = 250L)
-        } else if (identical(what, "or")) {
-          seq(max(1e-4, exp(prior_par$mu_psi - 2.5 * prior_par$sigma_psi)),
-              min(100.0, exp(prior_par$mu_psi + 2.5 * prior_par$sigma_psi)), length.out = 250L)
         } else if (what %in% c("p1", "p2")) {
           seq(0.002, 0.998, length.out = 250L)
         } else if (identical(what, "rrisk")) {
