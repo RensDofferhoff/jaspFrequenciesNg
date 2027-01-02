@@ -182,14 +182,25 @@ ContingencyTablesBayesianOptions <- jaspNg::jasp_options(
     layer_disps = layer_disps,
     layer_keys  = layer_keys,
     add_layer_cols = function(cols) {
-      for (li in seq_along(layer_disps)) {
-        cols[[length(cols) + 1L]] <- jaspNg::jasp_col(layer_keys[li], layer_disps[li], "string")
-      }
-      cols
+      if (length(layer_disps) == 0L) return(cols)
+      lcols <- lapply(seq_along(layer_disps), function(li) {
+        jaspNg::jasp_col(layer_keys[li], layer_disps[li], "string")
+      })
+      c(lcols, cols)
     },
     fill_layer_row = function(r, st) {
       for (li in seq_along(layer_disps)) r[[layer_keys[li]]] <- st$layer_vals[[li]]
       r
+    },
+    stratum_title_suffix = function(st) {
+      if (length(layer_disps) == 0L || length(st$layer_vals) == 0L) return("")
+      lvals <- vapply(seq_along(layer_disps), function(li) as.character(st$layer_vals[[li]])[1L], character(1L))
+      sprintf(" (%s)", paste(paste0(layer_disps, " = ", lvals), collapse = ", "))
+    },
+    stratum_id_suffix = function(si, st) {
+      if (length(layer_disps) == 0L || length(st$layer_vals) == 0L) return(as.character(si))
+      lvals <- vapply(seq_along(layer_disps), function(li) as.character(st$layer_vals[[li]])[1L], character(1L))
+      jaspNg::jasp_safe_slug_id(as.character(si), paste(lvals, collapse = "_"))
     }
   )
 }
@@ -1014,8 +1025,8 @@ ContingencyTablesBayesian <- jaspNg::jasp_analysis(
               width           = opts$plot_width,
               height          = opts$plot_height
             )
-            report$plot(paste0("plots/log_or_", tag, "_", si),
-                        sprintf("Log Odds Ratio \u2014 %s \u00d7 %s", r_disp, c_disp),
+            report$plot(paste0("plots/log_or_", tag, "_", prep$stratum_id_suffix(si, st)),
+                        sprintf("Log Odds Ratio \u2014 %s \u00d7 %s%s", r_disp, c_disp, prep$stratum_title_suffix(st)),
                         spec_or, width = opts$plot_width, height = opts$plot_height)
           }
         }
@@ -1061,8 +1072,8 @@ ContingencyTablesBayesian <- jaspNg::jasp_analysis(
               width           = opts$plot_width,
               height          = opts$plot_height
             )
-            report$plot(paste0("plots/cramers_v_", tag, "_", si),
-                        sprintf("Cramer's V \u2014 %s \u00d7 %s", r_disp, c_disp),
+            report$plot(paste0("plots/cramers_v_", tag, "_", prep$stratum_id_suffix(si, st)),
+                        sprintf("Cramer's V \u2014 %s \u00d7 %s%s", r_disp, c_disp, prep$stratum_title_suffix(st)),
                         spec_cv, width = opts$plot_width, height = opts$plot_height)
           }
         }

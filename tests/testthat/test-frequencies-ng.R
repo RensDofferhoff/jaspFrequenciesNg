@@ -921,3 +921,69 @@ test_that("Consolidation: opt_ci percent inputs, jaspBayesNg A/B workflow & VL6 
   expect_true(grepl('"clip":true', seq_json, fixed = TRUE))
   expect_false(grepl("jasp_zoom", seq_json, fixed = TRUE))
 })
+
+test_that("Stratified 2x2 Poisson ContingencyTablesBayesian prepends layer column and labels stratum plots", {
+  df_strat <- data.frame(
+    treatment = factor(
+      c(rep("Drug", 20L), rep("Control", 20L), rep("Drug", 20L), rep("Control", 20L)),
+      levels = c("Control", "Drug")
+    ),
+    response = factor(
+      c(rep("Failure", 5L), rep("Success", 15L),
+        rep("Failure", 12L), rep("Success", 8L),
+        rep("Failure", 1L), rep("Success", 19L),
+        rep("Failure", 10L), rep("Success", 10L)),
+      levels = c("Failure", "Success")
+    ),
+    clinic = factor(c(rep("North", 40L), rep("South", 40L)), levels = c("North", "South"))
+  )
+
+  res <- jaspNg::jasp_test_run(
+    jaspFrequenciesNg::ContingencyTablesBayesian, df_strat,
+    list(
+      rows = list("treatment"),
+      columns = list("response"),
+      layers = list(list(name = "Layer 1", variables = list("clinic"))),
+      samplingModel = "poisson",
+      alternative = "twoSided",
+      bayesFactorType = "BF01",
+      priorConcentration = 1.0,
+      oddsRatio = TRUE,
+      oddsRatioCiLevel = 0.90,
+      posteriorOddsRatioPlot = TRUE,
+      posteriorOddsRatioPlotAdditionalInfo = FALSE,
+      rowOrder = "descending",
+      setSeed = TRUE,
+      seed = 2L
+    ),
+    encoded = TRUE
+  )
+  jaspNg::expect_valid_document(res$document)
+  jaspNg::expect_no_leaked_tokens(res$document, check_ids = TRUE)
+
+  # Layer column 'clinic' must be FIRST in BF and Log Odds Ratio tables (Classic & Python NG parity)
+  bf_tbl  <- Filter(function(n) grepl("^bf_", n$id), res$document$nodes)[[1L]]
+  lor_tbl <- Filter(function(n) grepl("^log_odds_", n$id), res$document$nodes)[[1L]]
+  expect_identical(bf_tbl$columns[[1L]]$label, "clinic")
+  expect_identical(lor_tbl$columns[[1L]]$label, "clinic")
+  expect_identical(vapply(lor_tbl$rows, `[[`, character(1L), "lay_1"), c("North", "South", "Total"))
+  expect_equal(lor_tbl$rows[[1L]]$value, -1.413, tolerance = 0.05)
+  expect_equal(lor_tbl$rows[[2L]]$value, -2.547, tolerance = 0.08)
+  expect_equal(lor_tbl$rows[[3L]]$value, -1.867, tolerance = 0.05)
+
+  # Each stratum Log Odds Ratio plot carries explicit stratum label in title and safe slug in ID
+  lor_plots <- Filter(function(n) grepl("^plots/log_or_", n$id), res$document$nodes)
+  expect_length(lor_plots, 3L)
+  expect_identical(
+    vapply(lor_plots, `[[`, character(1L), "title"),
+    c(
+      "Log Odds Ratio \u2014 treatment \u00d7 response (clinic = North)",
+      "Log Odds Ratio \u2014 treatment \u00d7 response (clinic = South)",
+      "Log Odds Ratio \u2014 treatment \u00d7 response (clinic = Total)"
+    )
+  )
+  expect_identical(
+    sub("^.*_", "", vapply(lor_plots, `[[`, character(1L), "id")),
+    c("North", "South", "Total")
+  )
+})
